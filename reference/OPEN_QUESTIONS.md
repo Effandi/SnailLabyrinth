@@ -447,3 +447,97 @@ decides, at runtime, whether a target cell carrying `SPAWN_PAD` or
 similar is targetable, and `CD-13` is not implemented yet. Flagging here
 rather than guessing now, so the `CD-13` increment resolves it with the
 real targeting-legality code in front of it instead of in the abstract.
+
+---
+
+## OQ-11 — `MG-19`'s pseudocode presupposes every spawn already has a
+## route; its own stated job includes the case where one doesn't
+
+**The literal pseudocode (section 3.3):**
+
+```
+for iter in 1..256:
+    C, P = solveAll()
+    if MG-11 and MG-14 hold: return OK
+    hi = argmax C ; lo = argmin C
+    candidates = sorted(P[hi] \ P[lo])
+    apply the single edit minimising (max C / min C), from:
+        1. re-orient a cell          (cheapest, try first)
+        2. retype ELBOW <-> TEE      (never create a DEADEND)
+        3. revert one accreted rock segment
+    if no edit improves the ratio: break
+return REJECT -> retry with AttemptKey(i+1)
+```
+
+`argmax C`/`P[hi]` presuppose a finite `C` and a real path for every
+spawn, but `TransitGraph.solve_cost_with_path` returns `None` for a spawn
+with no `G_T` route at all -- exactly the residual failure mode increment
+6's `PROGRESS.md` named as `MG-19`'s own job ("closes residual block-free
+disconnection from misoriented tiles"), and the one its own pinned
+regression test (`test_the_previously_pinned_concrete_failure_needs_more_than_mg18`,
+`tests/test_repair.py`) exists to eventually close. The pseudocode has no
+branch for "a spawn is unreachable."
+
+**A second, related fact the pseudocode doesn't mention but this
+implementation depends on:** `TM-12`'s `carries()` depends only on a
+cell's *shape*, never its current rotation (`orbit(mask)`) -- so
+vocabulary item 1, "re-orient a cell", can **never** change which cells
+any spawn's `G_T` route can reach. It can only change the *card-action
+cost* of using a cell from its current facing (`tau_milli`, `MG-2`). This
+means item 1 is pure fairness machinery (`MG-11`/`MG-14`) and item 2
+("retype `ELBOW` <-> `TEE`") is the *only* vocabulary item that can ever
+restore a genuinely unreachable spawn.
+
+**Resolution implemented (`balance.py`):** split the loop into two
+phases that share one edit budget and one protected-cell set:
+
+1. **Reachability phase**, while some spawn's `solve_cost_with_path` is
+   `None`: target the lowest-hash unreachable spawn; candidates are
+   `ELBOW` cells on the boundary of that spawn's `G_T`-reachable cell set
+   (`_frontier_elbow_candidates` -- a generalisation of
+   `repair.find_frontier_dead_ends`'s own boundary-pressure pattern, from
+   frontier *Dead Ends* specifically to frontier *Elbows* generally);
+   retype the first one whose `ELBOW -> TEE` upgrade strictly grows that
+   spawn's reachable set. Vocabulary item 1 is skipped entirely here,
+   since it is provably a no-op for reachability (previous paragraph).
+2. **Fairness phase**, once every spawn has a route: the pseudocode
+   exactly as written, with `_score`/`_score_better`'s
+   `(unreachable_count, ratio)` lexicographic comparison used only as the
+   acceptance test for a tentative edit (never compared across the two
+   phases, since phase 1 never runs once the switch to phase 2 happens).
+
+**What would falsify this reading:** if a future test shows a board whose
+only path to full solvability needs re-orientation to matter for
+reachability itself (which `TM-12`'s own stated rotation-invariance says
+cannot happen for `G_T`), or if `MG-20`'s collectible placement or a later
+rule turns out to depend on the *literal* single unified loop rather than
+two sequential phases with the same net effect.
+
+**Also recorded here, not a resolved ambiguity so much as a scope limit:**
+vocabulary item 3, "revert one accreted rock segment", is **not
+implemented**. `generator.generate_layer3` already discards each rejected
+segment's identity once it moves to the next candidate (it only remembers
+*masks to restore on revert*, not *which accepted segments exist* after
+the loop finishes) -- there is currently no record for a later pass to
+revert *one specific* accepted segment by. Implementing this would need
+`generate_layer3` itself to return (or `generate_board` to thread through)
+the list of accepted segments, which this increment did not add since
+`repair_balance` is not wired into `generate_board` yet (same reason).
+`repair_balance` is a complete, independently tested module on its own
+terms otherwise -- this is a known gap for whichever increment does the
+wiring, not a silently-missing rule.
+
+**Retype direction.** `MG-19`'s "retype `ELBOW` <-> `TEE`" is read here as
+upgrade-only (`ELBOW -> TEE`), never the reverse. A `TEE`'s orbit is a
+strict superset of an `ELBOW`'s orbit for every direction pair (`TM-11`'s
+table: `TEE` always carries, `ELBOW` only turns) -- retyping `TEE -> ELBOW`
+can only ever *remove* a carried pair, which would only ever help by
+deliberately slowing the *fast* spawn down (narrowing a ratio from the
+other side) rather than speeding the slow one up. Nothing else in this
+codebase's repair/accretion machinery ever makes a board *worse* for any
+spawn to fix fairness (`MG-18`, layer 3: "only ever helps or does
+nothing") and `MG-19` gives no separate criterion for choosing when a
+downgrade would be the intended fix rather than an accident, so downgrade
+is not implemented. Revisit if a real board is found where no upgrade-only
+sequence of edits can satisfy `MG-11`/`MG-14` within the edit budget but a
+downgrade could.

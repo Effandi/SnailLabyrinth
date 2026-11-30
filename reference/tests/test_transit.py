@@ -351,5 +351,74 @@ class WeightedCostModelTests(unittest.TestCase):
         self.assertEqual(cost, SolveCost(0, 2 * STEP_MILLI))
 
 
+class SolveCostWithPathTests(unittest.TestCase):
+    """MG-2/MG-3's SolveCost plus MG-19's own need for the optimal route
+    `P(s)` itself (`solve_cost_with_path`): same cost as `solve_cost`, with
+    the actual cell sequence reconstructed alongside it.
+    """
+
+    def test_MG19_path_matches_solve_cost_exactly_on_a_pinned_corridor(self):
+        """Same fixture as test_MG2_solve_cost_decomposes_R_and_L_...: the
+        cost component must agree with the no-path `solve_cost`, and the
+        path itself must be the literal 3-cell corridor."""
+        b = Board(3)
+        start, mid, hub_cell = GridPos(0, 0), GridPos(1, 0), GridPos(2, 0)
+        b.set_mask(start, 15)
+        b.set_mask(mid, 5)  # STRAIGHT, currently N-S; path needs W-E
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        result = g.solve_cost_with_path(start, {hub_cell})
+        self.assertIsNotNone(result)
+        cost, path = result
+        self.assertEqual(cost, g.solve_cost(start, {hub_cell}))
+        self.assertEqual(path, [start, mid, hub_cell])
+
+    def test_MG19_path_is_none_when_unreachable(self):
+        b = Board(3)
+        start, hub_cell = GridPos(0, 0), GridPos(2, 2)
+        b.set_mask(start, 15)
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        self.assertIsNone(g.solve_cost_with_path(start, {hub_cell}))
+
+    def test_MG19_path_is_trivial_when_already_at_the_hub(self):
+        b = Board(2)
+        p = GridPos(0, 0)
+        b.set_mask(p, 15)
+        g = TransitGraph(b)
+        result = g.solve_cost_with_path(p, {p})
+        self.assertEqual(result, (SolveCost(0, 0), [p]))
+
+    def test_MG19_path_is_two_cells_on_a_one_hop_departure(self):
+        b = Board(2)
+        start, hub_cell = GridPos(0, 0), GridPos(1, 0)
+        b.set_mask(start, 15)
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        result = g.solve_cost_with_path(start, {hub_cell})
+        self.assertEqual(result, (SolveCost(0, STEP_MILLI), [start, hub_cell]))
+
+    def test_MG19_path_prefers_the_cheaper_route_and_agrees_with_its_own_cost(self):
+        """Same diamond fixture as test_MG2_solve_cost_prefers_the_cheaper_...:
+        the reconstructed path must be the free Cross route, not the
+        equal-length Elbow route, and consecutive path cells must be
+        grid-adjacent (one tile hop at a time)."""
+        b = Board(2)
+        start, hub_cell = GridPos(0, 0), GridPos(1, 1)
+        via_elbow, via_cross = GridPos(1, 0), GridPos(0, 1)
+        b.set_mask(start, 15)
+        b.set_mask(via_elbow, 3)
+        b.set_mask(via_cross, 15)
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        result = g.solve_cost_with_path(start, {hub_cell})
+        self.assertIsNotNone(result)
+        cost, path = result
+        self.assertEqual(cost, SolveCost(0, 2 * STEP_MILLI))
+        self.assertEqual(path, [start, via_cross, hub_cell])
+        for a, b_cell in zip(path, path[1:]):
+            self.assertEqual(abs(a.x - b_cell.x) + abs(a.y - b_cell.y), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
