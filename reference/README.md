@@ -33,6 +33,8 @@ reference/
     repair.py          MG-18: dead-end repair
     flow.py            a small generic max-flow primitive (Edmonds-Karp)
     routes.py          MG-7: two vertex-disjoint routes per spawn
+    balance.py         MG-19: the symmetry/misorientation repair loop
+                       (not yet wired into generate_board -- see PROGRESS.md)
   tests/
     test_tiles.py
     test_transit.py
@@ -43,6 +45,7 @@ reference/
     test_flow.py
     test_routes.py
     test_layer3.py
+    test_balance.py
   OPEN_QUESTIONS.md     ambiguities found in the spec and how they were resolved
   PROGRESS.md           what's implemented, what's next
 ```

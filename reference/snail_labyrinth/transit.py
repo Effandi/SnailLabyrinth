@@ -216,6 +216,64 @@ class TransitGraph:
                 offer(nxt, priority + tau_cost + step_cost, r_milli + tau_cost, l_milli + step_cost)
         return None
 
+    def solve_cost_with_path(
+        self, spawn_cell: GridPos, hub_cells: Iterable[GridPos]
+    ) -> Optional[Tuple["SolveCost", List[GridPos]]]:
+        """MG-2/MG-3's `SolveCost(s)`, plus MG-19's own need for the optimal
+        route `P(s)` itself ("candidates = sorted(P[hi] \\ P[lo])"): the same
+        Dijkstra as `solve_cost`, with parent pointers reconstructed into the
+        ordered list of cells visited from `spawn_cell` (inclusive) to the
+        Hub cell reached (inclusive).
+
+        Kept as a separate method rather than changing `solve_cost` itself,
+        since every existing caller of `solve_cost` only needs the cost and
+        the extra parent-pointer bookkeeping here is pure overhead for them.
+
+        Returns `None` if no route exists, exactly like `solve_cost`.
+        """
+        hub = set(hub_cells)
+        if spawn_cell in hub:
+            return SolveCost(0, 0), [spawn_cell]
+
+        best: Dict[TransitNode, Tuple[int, int, int]] = {}
+        parent: Dict[TransitNode, Optional[TransitNode]] = {}
+        heap: List[Tuple[int, TransitNode, int, int]] = []
+
+        def offer(
+            node: TransitNode, priority: int, r_milli: int, l_milli: int, par: Optional[TransitNode]
+        ) -> None:
+            prior = best.get(node)
+            if prior is not None and prior[0] <= priority:
+                return
+            best[node] = (priority, r_milli, l_milli)
+            parent[node] = par
+            heapq.heappush(heap, (priority, node, r_milli, l_milli))
+
+        def reconstruct(node: TransitNode) -> List[GridPos]:
+            cells = []
+            cur: Optional[TransitNode] = node
+            while cur is not None:
+                cells.append(cur.cell)
+                cur = parent[cur]
+            cells.append(spawn_cell)
+            cells.reverse()
+            return cells
+
+        for node, _d in self.first_departures(spawn_cell):
+            if node.cell in hub:
+                return SolveCost(0, STEP_MILLI), [spawn_cell, node.cell]
+            offer(node, STEP_MILLI, 0, STEP_MILLI, None)
+
+        while heap:
+            priority, node, r_milli, l_milli = heapq.heappop(heap)
+            if best.get(node) != (priority, r_milli, l_milli):
+                continue  # stale entry superseded by a cheaper one
+            if node.cell in hub:
+                return SolveCost(r_milli, l_milli), reconstruct(node)
+            for nxt, tau_cost, step_cost in self.weighted_edges_from(node):
+                offer(nxt, priority + tau_cost + step_cost, r_milli + tau_cost, l_milli + step_cost, node)
+        return None
+
 
 # MG-2: "milli-card-actions for a Delta-quarter-turn; Delta=2 costs 1.6
 # because ANY does it in one card." These are authored constants from the
