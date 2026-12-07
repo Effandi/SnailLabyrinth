@@ -29,12 +29,16 @@ reference/
     rng.py             MG-24: determinism/reproducibility primitives
     generator.py       MG-16, MG-17 layers 1-3: C4-symmetric corridors, the
                        free interior, and rock accretion; generate_board is
-                       the full pipeline (layers 1-2 + MG-18 repair + layer 3)
+                       layers 1-3 + MG-18 only (no MG-19 -- see balance.py)
     repair.py          MG-18: dead-end repair
     flow.py            a small generic max-flow primitive (Edmonds-Karp)
     routes.py          MG-7: two vertex-disjoint routes per spawn
-    balance.py         MG-19: the symmetry/misorientation repair loop
-                       (not yet wired into generate_board -- see PROGRESS.md)
+    balance.py         MG-19: the symmetry/misorientation repair loop, all
+                       three vocabulary items. generate_balanced_board is
+                       the real, full generator entry point -- MG-5 + MG-17
+                       layers 1-3 + MG-18 + MG-19, with MG-24's own
+                       retry-on-reject -- use this, not generate_board,
+                       unless you specifically need the pre-MG-19 pipeline
   tests/
     test_tiles.py
     test_transit.py
@@ -50,11 +54,12 @@ reference/
   PROGRESS.md           what's implemented, what's next
 ```
 
-Running the full suite takes roughly a minute: layer 3's accept/revert
-loop runs a `solve_cost` Dijkstra and an `MG-7` max-flow check per
-candidate it tries, which is considerably more expensive per board than
-anything tested before it. See `PROGRESS.md` for the per-size timings this
-was measured against.
+Running the full suite takes roughly a minute and a half: layer 3's
+accept/revert loop runs a `solve_cost` Dijkstra and an `MG-7` max-flow
+check per candidate it tries, and `balance.py`'s own tests add further
+`repair_balance`/`generate_balanced_board` calls on top of that, each
+potentially re-running the whole pipeline once per retry attempt. See
+`PROGRESS.md` for the per-size timings this was measured against.
 
 ## Conventions
 

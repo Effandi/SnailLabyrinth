@@ -29,7 +29,7 @@ reasoning and what would falsify it.
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence, Set, Tuple, TypeVar
+from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, TypeVar
 
 from .geometry import apron_cells, hub_cells, rho, spawns, start_pad_inward_neighbour
 from .repair import repair_dead_ends
@@ -261,6 +261,21 @@ def protected_from_rocks(n: int) -> Set[GridPos]:
     return cells
 
 
+class RockSegment(NamedTuple):
+    """One accepted `generate_layer3` accretion segment: the cells it
+    rocked, and each cell's mask immediately before that segment was
+    accreted (in the same order as `cells`). `balance.py`'s vocabulary
+    item 3 ("revert one accreted rock segment", `MG-19`) needs the actual
+    pre-accretion masks to revert *to* -- not merely the cell list -- since
+    `generate_layer3` itself only ever restores a rejected segment's prior
+    masks during its own accept/revert trial, then discards them once a
+    segment is accepted (`reference/OPEN_QUESTIONS.md` OQ-11).
+    """
+
+    cells: Tuple[GridPos, ...]
+    original_masks: Tuple[int, ...]
+
+
 def _mean_solve_cost_milli(board: Board, hub: List[GridPos]) -> Optional[int]:
     """Mean `SolveCost.c_milli` (`MG-2`) across the 4 spawns, kept in
     integer milli-units throughout (`MG-2`: "all generator arithmetic is
@@ -279,8 +294,13 @@ def _mean_solve_cost_milli(board: Board, hub: List[GridPos]) -> Optional[int]:
     return total // count
 
 
-def generate_layer3(board: Board, root_key: int) -> None:
-    """`MG-17` layer 3: rock accretion. Mutates `board` in place.
+def generate_layer3(board: Board, root_key: int) -> List[RockSegment]:
+    """`MG-17` layer 3: rock accretion. Mutates `board` in place. Returns
+    every *accepted* segment, each as a `RockSegment` (cells plus their
+    pre-accretion masks) in acceptance order -- `balance.py`'s `MG-19`
+    vocabulary item 3 ("revert one accreted rock segment") is the only
+    current consumer of this; every pre-existing caller that does not
+    need it simply does not capture the return value.
 
     "candidates = cells outside protected regions, ordered by hash / for c
     in candidates: if mean C >= C_target or rockFraction >= rockMax: break
@@ -300,8 +320,8 @@ def generate_layer3(board: Board, root_key: int) -> None:
     solvable, accretion does nothing: there is no finite baseline "mean C"
     to improve on, and placing rocks against an undefined baseline would
     be inventing a rule the spec does not state. This can legitimately
-    happen before `MG-19` (the symmetry/misorientation repair loop, a
-    later increment) exists -- see `reference/PROGRESS.md`.
+    happen before `MG-19`'s own retry wiring (`balance.generate_balanced_board`)
+    picks a different `AttemptKey` -- see `reference/PROGRESS.md`.
     """
     n = board.n
     hub = hub_cells(n)
@@ -314,9 +334,10 @@ def generate_layer3(board: Board, root_key: int) -> None:
 
     mean_c = _mean_solve_cost_milli(board, hub)
     if mean_c is None:
-        return
+        return []
 
     total_cells = n * n
+    accepted: List[RockSegment] = []
 
     for c in candidates:
         if mean_c >= c_target_milli:
@@ -357,16 +378,28 @@ def generate_layer3(board: Board, root_key: int) -> None:
         )
         if accept:
             mean_c = new_mean_c  # type: ignore[assignment]
+            accepted.append(RockSegment(tuple(segment), tuple(original[cell] for cell in segment)))
         else:
             for cell, m in original.items():
                 board.set_mask(cell, m)
 
+    return accepted
+
 
 def generate_board(n: int, root_key: int) -> Board:
-    """The real, full map-generation pipeline: `MG-5`'s fixed geometry,
-    layers 1-2 (`generate_layers_1_and_2`), `MG-18` dead-end repair, then
-    layer 3 rock accretion. `MG-19` (the symmetry/misorientation repair
-    loop) is the next increment -- see `reference/PROGRESS.md`.
+    """`MG-5`'s fixed geometry, layers 1-2 (`generate_layers_1_and_2`),
+    `MG-18` dead-end repair, then layer 3 rock accretion -- deliberately
+    **without** `MG-19`'s fairness/misorientation repair loop or its own
+    retry-on-reject. Kept exactly as-is, unchanged signature and
+    behaviour, because every existing test of it (and of
+    `generate_layer3` in isolation) is written against precisely this
+    scope.
+
+    `balance.generate_balanced_board` is the real, full pipeline real
+    callers should use: it runs this same sequence under a single
+    `AttemptKey` per attempt, then `MG-19`'s `repair_balance`, retrying
+    with the next `AttemptKey` on total rejection (`MG-19`, `MG-24`) --
+    see `reference/PROGRESS.md`.
     """
     board = generate_layers_1_and_2(n, root_key)
     repair_dead_ends(board, root_key)

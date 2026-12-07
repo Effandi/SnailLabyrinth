@@ -13,6 +13,7 @@ import unittest
 
 from snail_labyrinth.generator import (
     ACCRETION_DEFAULTS,
+    RockSegment,
     generate_board,
     generate_layer3,
     generate_layers_1_and_2,
@@ -169,6 +170,89 @@ class GenerateLayer3Tests(unittest.TestCase):
         )
         generate_layer3(board, rk)
         self.assertEqual(board.mask, pre_mask)
+
+    def test_returns_empty_list_when_board_already_unsolvable(self):
+        """Companion to the test above: the early-return path must report
+        no accepted segments, not merely leave the board untouched."""
+        n = 8
+        rk = root_key(31, 0, 1)
+        board = generate_layers_1_and_2(n, rk)
+        repair_dead_ends(board, rk)
+        self.assertEqual(generate_layer3(board, rk), [])
+
+    def test_every_returned_segment_is_currently_rock_and_was_not_before(self):
+        """`balance.generate_balanced_board`'s vocabulary item 3 needs
+        `RockSegment.original_masks` to be genuinely pre-accretion, i.e.
+        non-Rock -- layer 2's type weights never produce `Shape.ROCK`
+        (`DEFAULT_TYPE_WEIGHTS` has no Rock entry) and `MG-18` repair only
+        ever converts a Dead End to a Tee, so the pre-layer-3 board is
+        Rock-free everywhere by construction; this pins that down as an
+        observable property of the returned segments themselves, not just
+        an inference from the other modules' own code.
+        """
+        for n in PRESET_SIZES:
+            for seed in SWEEP_SEEDS:
+                rk = root_key(seed, 0, 1)
+                board = generate_layers_1_and_2(n, rk)
+                repair_dead_ends(board, rk)
+                segments = generate_layer3(board, rk)
+                with self.subTest(n=n, seed=seed):
+                    for segment in segments:
+                        self.assertIsInstance(segment, RockSegment)
+                        self.assertEqual(len(segment.cells), len(segment.original_masks))
+                        for cell, original in zip(segment.cells, segment.original_masks):
+                            self.assertEqual(shape_of(board.mask_at(cell)), Shape.ROCK)
+                            self.assertNotEqual(shape_of(original), Shape.ROCK)
+
+    def test_segment_cells_account_for_every_rock_on_the_board(self):
+        """Nothing else in this pipeline ever places a Rock (layer 2 never
+        does, MG-18 repair never does) -- so the union of every returned
+        segment's cells must be exactly the board's Rock cells, with no
+        double-counting (a cell is never claimed by two segments, since
+        `generate_layer3`'s own candidate scan skips a cell already Rock)."""
+        for n in PRESET_SIZES:
+            for seed in SWEEP_SEEDS:
+                rk = root_key(seed, 0, 1)
+                board = generate_layers_1_and_2(n, rk)
+                repair_dead_ends(board, rk)
+                segments = generate_layer3(board, rk)
+                segment_cells = [cell for segment in segments for cell in segment.cells]
+                rock_cells = {c for c in board.all_cells() if shape_of(board.mask_at(c)) == Shape.ROCK}
+                with self.subTest(n=n, seed=seed):
+                    self.assertEqual(len(segment_cells), len(set(segment_cells)))  # no overlap
+                    self.assertEqual(set(segment_cells), rock_cells)
+
+    def test_reverting_every_segment_restores_the_pre_accretion_board_exactly(self):
+        """The strongest correctness statement about what the returned
+        segments record: applying every `original_masks` entry back onto
+        the post-layer-3 board reproduces the pre-accretion board's mask
+        array exactly, cell for cell."""
+        for n in PRESET_SIZES:
+            for seed in SWEEP_SEEDS:
+                rk = root_key(seed, 0, 1)
+                pre = generate_layers_1_and_2(n, rk)
+                repair_dead_ends(pre, rk)
+                pre_mask = list(pre.mask)
+
+                post = generate_layers_1_and_2(n, rk)
+                repair_dead_ends(post, rk)
+                segments = generate_layer3(post, rk)
+                for segment in segments:
+                    for cell, original in zip(segment.cells, segment.original_masks):
+                        post.set_mask(cell, original)
+                with self.subTest(n=n, seed=seed):
+                    self.assertEqual(post.mask, pre_mask)
+
+    def test_segments_are_deterministic_given_the_same_root_key(self):
+        n = 16
+        rk = root_key(7, 0, 1)
+        b1 = generate_layers_1_and_2(n, rk)
+        repair_dead_ends(b1, rk)
+        segments1 = generate_layer3(b1, rk)
+        b2 = generate_layers_1_and_2(n, rk)
+        repair_dead_ends(b2, rk)
+        segments2 = generate_layer3(b2, rk)
+        self.assertEqual(segments1, segments2)
 
 
 class GenerateBoardFullPipelineTests(unittest.TestCase):
