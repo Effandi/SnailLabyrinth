@@ -52,16 +52,27 @@ loop rather than inventing a parallel rule:
 Both phases share one cell-edit budget (`capped at 3% of cells`) and the
 same protected-cell exclusion (`never touches Hub/Apron/StartPads`).
 
-Vocabulary item 3, "revert one accreted rock segment", is **not
-implemented this increment** -- `generator.generate_layer3` does not
-currently keep any record of which cells a given accepted accretion
-attempt touched once it moves on to the next candidate, so there is
-nothing for this module to revert yet. See `reference/OPEN_QUESTIONS.md`
-OQ-11 and `reference/PROGRESS.md` for what implementing it would need.
-`repair_balance` is also **not wired into `generator.generate_board`**
-this increment, for the same reason increments 5 and 6 each deferred their
-own wiring: landing it now, without rock-revert, would be only a partial
-`MG-19` presented as the whole thing.
+Vocabulary item 3, "revert one accreted rock segment", **is implemented**
+as of this increment (it was deferred in the previous one -- see
+`reference/PROGRESS.md`'s history section for that increment's own
+reasoning). It needs `generator.generate_layer3` to report which cells
+each *accepted* accretion attempt touched and what they were before --
+`generator.RockSegment` is exactly that record, threaded through
+`repair_balance`'s new `rock_segments` parameter down to
+`_repair_fairness_step`. See `reference/OPEN_QUESTIONS.md` OQ-12 for the
+full reasoning, including why this item only ever belongs in the
+fairness phase (never phase 1 -- layer 3's own accept condition already
+guarantees a rock segment can never be the *cause* of a spawn becoming
+unreachable) and why reverting a segment, like items 1 and 2, needs no
+separate `MG-7` re-check.
+
+`repair_balance` is now wired into `generator`'s pipeline via
+`generate_balanced_board`, below -- the real, full generator entry point,
+including `MG-19`'s own stated retry-on-reject ("return REJECT -> retry
+with AttemptKey(i+1)"). `generator.generate_board` itself is left
+unchanged (`MG-17` layers 1-3 + `MG-18` only, no `MG-19`): every existing
+test of it is written against exactly that scope, and `OQ-12` records why
+a new function was added alongside it rather than changing it in place.
 
 Vocabulary item 1 ("retype ELBOW <-> TEE") is read here as upgrade-only
 (`ELBOW` -> `TEE`), never the reverse: `TEE` -> `ELBOW` can only ever
@@ -76,8 +87,10 @@ from __future__ import annotations
 from collections import Counter
 from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
+from .generator import RockSegment, generate_layer3, generate_layers_1_and_2
 from .geometry import apron_cells, hub_cells, spawns
-from .rng import cell_hash
+from .repair import repair_dead_ends
+from .rng import attempt_key, cell_hash
 from .tiles import ALL_DIRS, Board, GridPos, Shape, cw, delta, shape_of
 from .transit import SolveCost, TransitGraph
 
@@ -234,6 +247,41 @@ def _try_reorient(board: Board, cell: GridPos, protected: Set[GridPos], improves
     return False
 
 
+def _try_revert_rock_segment(board: Board, segment: RockSegment, protected: Set[GridPos], improves) -> bool:
+    """Vocabulary item 3: undo one whole previously-accreted rock segment
+    (every cell in it back to its pre-accretion mask, `generator.
+    RockSegment.original_masks`), kept only if it satisfies `improves()`.
+
+    A no-op (returns `False` without touching the board) if any cell in
+    the segment is not currently Rock -- either it was already reverted
+    by an earlier iteration, or (should not happen by construction: layer
+    3 never rocks a protected cell) a cell is protected. Both guards exist
+    for the same reason every other vocabulary item validates its own
+    applicability before touching the board, not because either case is
+    expected in practice.
+
+    Needs no separate `MG-7` (two-vertex-disjoint-routes) re-check, for
+    the same reason `_try_retype_elbow_to_tee` does not: restoring a
+    segment's pre-accretion masks can only ever *add* carried direction
+    pairs back (it is the literal inverse of layer 3's own accretion,
+    which only ever rocked a segment after confirming `MG-6` and `MG-7`
+    both still held), never remove one -- monotonically connectivity-
+    improving, like every other edit this module ever keeps.
+    """
+    if any(cell in protected for cell in segment.cells):
+        return False
+    if any(shape_of(board.mask_at(cell)) != Shape.ROCK for cell in segment.cells):
+        return False
+    before = {cell: board.mask_at(cell) for cell in segment.cells}
+    for cell, original in zip(segment.cells, segment.original_masks):
+        board.set_mask(cell, original)
+    if improves():
+        return True
+    for cell, m in before.items():
+        board.set_mask(cell, m)
+    return False
+
+
 def _repair_reachability_step(
     board: Board, root_key: int, target_spawn: GridPos, protected: Set[GridPos]
 ) -> Optional[GridPos]:
@@ -264,10 +312,32 @@ def _repair_fairness_step(
     spawn_cells: List[GridPos],
     results: Dict[GridPos, SolveResult],
     protected: Set[GridPos],
+    rock_segments: Optional[Iterable[RockSegment]] = None,
 ) -> Optional[GridPos]:
-    """Phase 2 of one loop iteration: `MG-19`'s literal pseudocode body.
-    Returns the edited cell, or `None` if no candidate/edit improved the
-    score.
+    """Phase 2 of one loop iteration: `MG-19`'s literal pseudocode body
+    for items 1-2, plus item 3 ("revert one accreted rock segment") tried
+    separately afterward. Returns the edited cell, or `None` if no
+    candidate/edit improved the score.
+
+    Item 3 cannot be driven by the same `candidates = sorted(P[hi] \\
+    P[lo])` source as items 1 and 2: a Rock cell is never part of any
+    spawn's shortest path (`TransitGraph` never routes through `mask ==
+    0`), so a rock segment can never appear in `P[hi]` to begin with --
+    the literal pseudocode's one candidate-generation line has no way to
+    surface it. This function tries every recorded segment in
+    `rock_segments` directly (deterministic hash order, keyed by its
+    first cell) once the path-driven items 1-2 have both failed for every
+    path candidate, rather than filtering segments by path membership
+    (which would silently make item 3 unreachable). See
+    `reference/OPEN_QUESTIONS.md` OQ-12.
+
+    The returned cell is the *candidate* `c` from `hi_path - lo_path` for
+    items 1-2, or a reverted segment's first cell for item 3 -- in every
+    case, one `GridPos` standing in for "this edit", matching
+    `edits_applied`'s existing convention of counting loop iterations,
+    not raw cells touched (a reverted segment can touch more than one
+    cell in a single counted edit) -- see `reference/OPEN_QUESTIONS.md`
+    OQ-12.
     """
     hi = max(results, key=lambda s: results[s][0].c_milli)  # type: ignore[union-attr, index]
     lo = min(results, key=lambda s: results[s][0].c_milli)  # type: ignore[union-attr, index]
@@ -294,6 +364,13 @@ def _repair_fairness_step(
             return c
         if _try_retype_elbow_to_tee(board, c, improves):
             return c
+
+    if rock_segments:
+        for segment in sorted(
+            rock_segments, key=lambda seg: cell_hash(root_key, "balance", seg.cells[0].x, seg.cells[0].y)
+        ):
+            if _try_revert_rock_segment(board, segment, protected, improves):
+                return segment.cells[0]
     return None
 
 
@@ -315,10 +392,10 @@ def repair_balance(
     spawn_cells: Optional[Iterable[GridPos]] = None,
     protected: Optional[Iterable[GridPos]] = None,
     max_iters: int = 256,
+    rock_segments: Optional[Iterable[RockSegment]] = None,
 ) -> BalanceOutcome:
     """`MG-19`. Mutates `board` in place. See the module docstring for the
-    two-phase reading of the pseudocode and what is deliberately not
-    implemented yet (rock-segment revert).
+    two-phase reading of the pseudocode.
 
     `hub` and `spawn_cells` default to the real `GE-1`/`GE-5` geometry for
     `board.n`, matching the override pattern `repair.repair_dead_ends` and
@@ -332,6 +409,13 @@ def repair_balance(
     would protect cells that have nothing to do with that synthetic
     geometry. A caller testing with a synthetic `hub` who still wants
     specific cells protected should pass `protected` explicitly.
+
+    `rock_segments` (optional, defaults to none) is `generator.
+    generate_layer3`'s own return value -- the accepted accretion history
+    vocabulary item 3 needs to revert a segment by. Omitting it (every
+    pre-existing caller does) simply means item 3 never fires, which is
+    correct for a board with no accretion history (e.g. a hand-built test
+    board) and is why this parameter is optional rather than required.
     """
     n = board.n
     hub_list = list(hub) if hub is not None else hub_cells(n)
@@ -344,6 +428,7 @@ def repair_balance(
             protected_set |= set(apron_cells(n))
     edit_budget = max(1, (n * n * 3) // 100)
     edits_applied = 0
+    rock_segments_list = list(rock_segments) if rock_segments is not None else []
 
     for iteration in range(max_iters):
         results = solve_all(board, hub_list, spawn_list)
@@ -352,7 +437,9 @@ def repair_balance(
                 return BalanceOutcome(iteration, True, edits_applied)
             if edits_applied >= edit_budget:
                 return BalanceOutcome(iteration, False, edits_applied)
-            edited = _repair_fairness_step(board, root_key, hub_list, spawn_list, results, protected_set)
+            edited = _repair_fairness_step(
+                board, root_key, hub_list, spawn_list, results, protected_set, rock_segments_list
+            )
         else:
             if edits_applied >= edit_budget:
                 return BalanceOutcome(iteration, False, edits_applied)
@@ -369,3 +456,62 @@ def repair_balance(
     results = solve_all(board, hub_list, spawn_list)
     converged = all(r is not None for r in results.values()) and mg11_holds(results) and mg14_holds(results)
     return BalanceOutcome(max_iters, converged, edits_applied)
+
+
+class GeneratedBoard(NamedTuple):
+    """`generate_balanced_board`'s result. `generation_key`: the actual
+    `AttemptKey` (`MG-24`) the returned `board` was generated under --
+    needed by any caller that wants to reproduce this exact board, since
+    it is not necessarily the `root_key` passed in (`attempts > 1`).
+    `attempts`: how many whole-pipeline attempts were made, 1 if the
+    first attempt converged. `balance_outcome`: `repair_balance`'s own
+    outcome for the returned board (its `converged` field is `False`
+    only if every attempt up to `max_attempts` was exhausted).
+    """
+
+    board: Board
+    generation_key: int
+    attempts: int
+    balance_outcome: BalanceOutcome
+
+
+def generate_balanced_board(n: int, root_key: int, max_attempts: int = 8) -> GeneratedBoard:
+    """The real, full map generator: `MG-5` fixed geometry, `MG-17` layers
+    1-3, `MG-18` dead-end repair, and `MG-19`'s own fairness/misorientation
+    repair loop -- including `MG-19`'s own stated retry-on-reject
+    ("return REJECT -> retry with AttemptKey(i+1)").
+
+    Supersedes `generator.generate_board` as the pipeline a real caller
+    should use; `generate_board` itself is left unchanged (`MG-17` layers
+    1-3 + `MG-18` only, no `MG-19`) because every existing test of it is
+    written against exactly that narrower scope -- see
+    `reference/PROGRESS.md`.
+
+    Each attempt `i` (0-indexed, `0 <= i < max_attempts`) runs the whole
+    pipeline under `rng.attempt_key(root_key, i)` (`MG-24`) rather than
+    the raw `root_key` -- including attempt `0`. See
+    `reference/OPEN_QUESTIONS.md` OQ-12 for why attempt 0 is read this way
+    (not as a special, un-mixed case) and for why `max_attempts` exists at
+    all: the spec states no explicit retry bound.
+
+    Returns the last attempt's board regardless of whether it converged
+    -- a board that never reaches `MG-11`/`MG-14` within `max_attempts` is
+    still a complete, `MG-5`/`MG-6`-respecting board (every earlier
+    guarantee in this pipeline holds regardless of `MG-19`), and handing
+    the caller nothing would be a worse failure than handing them an
+    honestly-labelled `converged=False` board (`MG-20`'s "never fails a
+    match start", applied here by analogy -- `MG-19` itself states no
+    rule for what happens when every attempt is exhausted).
+    """
+    board = Board(n)
+    key = root_key
+    outcome = BalanceOutcome(0, False, 0)
+    for attempt_index in range(max_attempts):
+        key = attempt_key(root_key, attempt_index)
+        board = generate_layers_1_and_2(n, key)
+        repair_dead_ends(board, key)
+        segments = generate_layer3(board, key)
+        outcome = repair_balance(board, key, rock_segments=segments)
+        if outcome.converged:
+            return GeneratedBoard(board, key, attempt_index + 1, outcome)
+    return GeneratedBoard(board, key, max_attempts, outcome)

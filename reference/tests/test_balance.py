@@ -3,26 +3,31 @@
 Each test cites the rule id(s) it verifies in its docstring. See the module
 docstring in `snail_labyrinth/balance.py` for the two-phase reading of
 MG-19's pseudocode this module implements, and `reference/OPEN_QUESTIONS.md`
-OQ-11 for the interpretive choices this increment made.
+OQ-11 (the two-phase reading) and OQ-12 (vocabulary item 3 and the
+`generate_balanced_board` retry wiring) for the interpretive choices this
+and the previous increment made.
 """
 
 import unittest
 
 from snail_labyrinth.balance import (
     BalanceOutcome,
+    GeneratedBoard,
     _frontier_elbow_candidates,
     _repair_fairness_step,
     _score,
     _score_better,
     _tee_masks_containing,
+    _try_revert_rock_segment,
+    generate_balanced_board,
     mg11_holds,
     mg14_holds,
     repair_balance,
     solve_all,
 )
-from snail_labyrinth.generator import generate_board
+from snail_labyrinth.generator import RockSegment, generate_board
 from snail_labyrinth.geometry import hub_cells, spawns
-from snail_labyrinth.rng import root_key
+from snail_labyrinth.rng import attempt_key, root_key
 from snail_labyrinth.tiles import Board, E, GridPos, N, S, Shape, W, shape_of
 from snail_labyrinth.transit import SolveCost
 
@@ -411,6 +416,218 @@ class RepairBalanceAgainstTheRealGeneratorTests(unittest.TestCase):
         o2 = repair_balance(b2, rk, max_iters=64)
         self.assertEqual(o1, o2)
         self.assertEqual(b1.mask, b2.mask)
+
+
+class TryRevertRockSegmentTests(unittest.TestCase):
+    """MG-19 vocabulary item 3, isolated from the fairness-step candidate
+    machinery. See OPEN_QUESTIONS.md OQ-12 for why item 3 cannot be driven
+    by `P[hi] \\ P[lo]` the way items 1-2 are (a Rock cell is never part
+    of any spawn's shortest path).
+    """
+
+    def test_reverts_every_cell_in_the_segment_when_improves_says_yes(self):
+        b = Board(3)
+        b.set_mask(GridPos(0, 1), N | E | S | W)
+        b.set_mask(GridPos(1, 1), 0)
+        b.set_mask(GridPos(2, 1), 0)
+        segment = RockSegment((GridPos(1, 1), GridPos(2, 1)), (E | W, E | W))
+        self.assertTrue(
+            _try_revert_rock_segment(b, segment, protected=set(), improves=lambda: True)
+        )
+        self.assertEqual(b.mask_at(GridPos(1, 1)), E | W)
+        self.assertEqual(b.mask_at(GridPos(2, 1)), E | W)
+
+    def test_restores_every_cell_to_rock_when_improves_says_no(self):
+        """Not a partial revert -- either the whole segment goes back, or
+        none of it does."""
+        b = Board(3)
+        b.set_mask(GridPos(1, 1), 0)
+        b.set_mask(GridPos(2, 1), 0)
+        segment = RockSegment((GridPos(1, 1), GridPos(2, 1)), (E | W, E | W))
+        self.assertFalse(
+            _try_revert_rock_segment(b, segment, protected=set(), improves=lambda: False)
+        )
+        self.assertEqual(b.mask_at(GridPos(1, 1)), 0)
+        self.assertEqual(b.mask_at(GridPos(2, 1)), 0)
+
+    def test_no_op_when_a_segment_cell_is_protected(self):
+        """Should not occur in practice (layer 3 never rocks a protected
+        cell) -- guarded defensively anyway, matching every other
+        vocabulary item's own self-validation."""
+        b = Board(3)
+        b.set_mask(GridPos(1, 1), 0)
+        segment = RockSegment((GridPos(1, 1),), (E | W,))
+        self.assertFalse(
+            _try_revert_rock_segment(
+                b, segment, protected={GridPos(1, 1)}, improves=lambda: True
+            )
+        )
+        self.assertEqual(b.mask_at(GridPos(1, 1)), 0)
+
+    def test_no_op_when_a_segment_cell_is_no_longer_rock(self):
+        """A stale record -- some earlier edit already changed this cell.
+        Must not clobber whatever is there now."""
+        b = Board(3)
+        b.set_mask(GridPos(1, 1), N | E | S | W)  # no longer Rock
+        segment = RockSegment((GridPos(1, 1),), (E | W,))
+        self.assertFalse(
+            _try_revert_rock_segment(b, segment, protected=set(), improves=lambda: True)
+        )
+        self.assertEqual(b.mask_at(GridPos(1, 1)), N | E | S | W)  # untouched
+
+
+class RepairBalanceRockRevertPhaseTests(unittest.TestCase):
+    """MG-19 vocabulary item 3, wired end-to-end through
+    `_repair_fairness_step`/`repair_balance`."""
+
+    def _build_board(self):
+        """Hub at (3,1). `fast` reaches it in 3 tiles via a plain
+        corridor. `slow` *could* reach it in 3 tiles too via a direct
+        Rock at (5,1) -- but that Rock forces a 5-tile detour through row
+        y=0 instead. Neither re-orienting nor retyping any detour cell can
+        close the gap (every detour cell is already in the one
+        orientation its single available path needs, and the one
+        candidate ELBOW's missing directions lead off-board) -- only
+        reverting the Rock segment can.
+        """
+        b = Board(7)
+        hub = [GridPos(3, 1)]
+        fast, slow = GridPos(0, 1), GridPos(6, 1)
+        b.set_mask(hub[0], 15)
+        b.set_mask(GridPos(1, 1), E | W)
+        b.set_mask(GridPos(2, 1), E | W)
+        b.set_mask(fast, 15)
+        b.set_mask(GridPos(4, 1), W | N | E)  # TEE, missing S
+        b.set_mask(GridPos(5, 1), 0)  # Rock: reverts to E|W
+        b.set_mask(GridPos(6, 0), W | S)
+        b.set_mask(GridPos(5, 0), E | W)
+        b.set_mask(GridPos(4, 0), S | E)
+        b.set_mask(slow, 15)
+        segment = RockSegment((GridPos(5, 1),), (E | W,))
+        return b, hub, fast, slow, segment
+
+    def test_reverting_the_rock_closes_the_MG11_gap(self):
+        b, hub, fast, slow, segment = self._build_board()
+        before = solve_all(b, hub, [fast, slow])
+        self.assertFalse(mg11_holds(before))
+
+        outcome = repair_balance(
+            b, root_key(8, 0, 1), hub=hub, spawn_cells=[fast, slow], rock_segments=[segment]
+        )
+        self.assertTrue(outcome.converged)
+        self.assertEqual(outcome.edits_applied, 1)
+        self.assertEqual(b.mask_at(GridPos(5, 1)), E | W)  # reverted to its pre-accretion mask
+
+        after = solve_all(b, hub, [fast, slow])
+        self.assertTrue(mg11_holds(after))
+        self.assertTrue(mg14_holds(after))
+        self.assertEqual(after[fast][0], after[slow][0])
+
+    def test_without_the_segment_record_the_same_board_cannot_converge(self):
+        """Control: omitting `rock_segments` entirely (every pre-existing
+        caller's default) leaves the Rock in place -- items 1-2 alone
+        cannot close this particular gap, confirming the scenario above
+        actually needs item 3, not merely benefits from it.
+        """
+        b, hub, fast, slow, _segment = self._build_board()
+        outcome = repair_balance(b, root_key(8, 0, 1), hub=hub, spawn_cells=[fast, slow], max_iters=8)
+        self.assertFalse(outcome.converged)
+        self.assertEqual(b.mask_at(GridPos(5, 1)), 0)  # Rock, untouched
+
+    def test_reachability_phase_never_consults_rock_segments(self):
+        """OQ-12: layer 3's own accept condition already guarantees a rock
+        segment can never be the *cause* of a spawn becoming unreachable,
+        so vocabulary item 3 only ever belongs to the fairness phase.
+        Pinned here as an executable guard: a spawn walled off by a
+        genuine Rock (not an accretion the module knows about) must not
+        converge, even when an (irrelevant) segment is supplied -- if
+        phase 1 ever started consulting `rock_segments`, this would be
+        the first test to catch a segment being applied somewhere it
+        should not.
+        """
+        b = Board(3)
+        hub, spawn = [GridPos(0, 1)], GridPos(2, 1)
+        b.set_mask(GridPos(0, 1), 15)
+        b.set_mask(GridPos(1, 1), 0)  # Rock, sealing the only route
+        b.set_mask(spawn, 15)
+        unrelated_segment = RockSegment((GridPos(1, 1),), (E | W,))
+        outcome = repair_balance(
+            b,
+            root_key(9, 0, 1),
+            hub=hub,
+            spawn_cells=[spawn],
+            rock_segments=[unrelated_segment],
+            max_iters=8,
+        )
+        self.assertFalse(outcome.converged)
+        self.assertEqual(b.mask_at(GridPos(1, 1)), 0)  # untouched by phase 1
+
+
+class GenerateBalancedBoardTests(unittest.TestCase):
+    """`balance.generate_balanced_board` -- the real, full generator entry
+    point: MG-17 layers 1-3, MG-18, and MG-19 (including its own
+    retry-on-reject). See OPEN_QUESTIONS.md OQ-12.
+    """
+
+    def test_converges_on_a_small_sweep(self):
+        for n in (8, 12):
+            for seed in range(5):
+                with self.subTest(n=n, seed=seed):
+                    rk = root_key(seed, 0, 1)
+                    result = generate_balanced_board(n, rk, max_attempts=8)
+                    self.assertIsInstance(result, GeneratedBoard)
+                    self.assertTrue(result.balance_outcome.converged)
+                    results = solve_all(result.board, hub_cells(n), spawns(n))
+                    self.assertTrue(all(r is not None for r in results.values()))
+                    self.assertTrue(mg11_holds(results))
+                    self.assertTrue(mg14_holds(results))
+
+    def test_attempt_0_uses_attempt_key_not_the_raw_root_key(self):
+        """OQ-12: every attempt, including the first, runs under
+        `attempt_key(root_key, i)` -- not the raw `root_key` for `i == 0`
+        -- so the very first attempt's board must match a manually
+        assembled pipeline seeded with `attempt_key(root_key, 0)`, not
+        with `root_key` itself.
+        """
+        n = 8
+        rk = root_key(0, 0, 1)
+        result = generate_balanced_board(n, rk, max_attempts=1)
+        self.assertEqual(result.generation_key, attempt_key(rk, 0))
+        self.assertNotEqual(result.generation_key, rk)
+
+    def test_pinned_seed_needing_several_attempts_still_converges(self):
+        """Seed 6 at N=8 (empirically found, see reference/PROGRESS.md's
+        measurement sweep) needs 4 whole-pipeline attempts before
+        `repair_balance` converges -- pinned as a concrete regression test
+        of the retry loop itself, not just the common single-attempt
+        case `test_converges_on_a_small_sweep` already covers.
+        """
+        rk = root_key(6, 0, 1)
+        result = generate_balanced_board(8, rk, max_attempts=8)
+        self.assertTrue(result.balance_outcome.converged)
+        self.assertEqual(result.attempts, 4)
+        self.assertEqual(result.generation_key, attempt_key(rk, 3))
+
+    def test_exhausting_max_attempts_returns_the_last_board_honestly(self):
+        """A `max_attempts` far too small to let the pinned seed above
+        converge must not raise or loop forever -- it returns the last
+        attempt's board with `converged=False` (MG-20's "never fails a
+        match start", applied by analogy -- MG-19 itself states no rule
+        for this case; see OPEN_QUESTIONS.md OQ-12)."""
+        rk = root_key(6, 0, 1)
+        result = generate_balanced_board(8, rk, max_attempts=1)
+        self.assertFalse(result.balance_outcome.converged)
+        self.assertEqual(result.attempts, 1)
+        self.assertEqual(result.generation_key, attempt_key(rk, 0))
+        self.assertIsNotNone(result.board)
+
+    def test_is_deterministic(self):
+        rk = root_key(6, 0, 1)
+        r1 = generate_balanced_board(8, rk, max_attempts=8)
+        r2 = generate_balanced_board(8, rk, max_attempts=8)
+        self.assertEqual(r1.generation_key, r2.generation_key)
+        self.assertEqual(r1.attempts, r2.attempts)
+        self.assertEqual(r1.board.mask, r2.board.mask)
 
 
 if __name__ == "__main__":

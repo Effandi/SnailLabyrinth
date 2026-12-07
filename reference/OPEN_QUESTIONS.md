@@ -541,3 +541,118 @@ downgrade would be the intended fix rather than an accident, so downgrade
 is not implemented. Revisit if a real board is found where no upgrade-only
 sequence of edits can satisfy `MG-11`/`MG-14` within the edit budget but a
 downgrade could.
+
+---
+
+## OQ-12 — `MG-19` vocabulary item 3 ("revert one accreted rock segment")
+## cannot be driven by the pseudocode's own candidate-generation line, and
+## `generate_balanced_board`'s retry-on-reject needs an attempt-0 convention
+## the spec does not spell out
+
+This increment implements the two pieces OQ-11 left open: vocabulary item
+3 itself, and wiring `repair_balance` into the real generator pipeline
+with `MG-19`'s own stated retry ("return REJECT -> retry with
+`AttemptKey(i+1)`"). Both needed a judgment call.
+
+### Item 3 cannot come from `candidates = sorted(P[hi] \ P[lo])`
+
+The literal pseudocode generates **one** candidate list, shared by all
+three vocabulary items: cells on the slow spawn's current shortest path
+but not the fast spawn's. Items 1 (re-orient) and 2 (retype) genuinely
+operate on such a cell. Item 3 cannot: a Rock cell has `mask == 0`, so
+`TransitGraph` never routes through it (`carries(0, a, b)` is `False` for
+every `a, b` -- `TM-11`'s own table, "Rock: never"), which means **a Rock
+cell can never appear in any spawn's shortest path**. If item 3 were
+filtered through the same `P[hi] \ P[lo]` candidate set items 1-2 use, it
+would never fire for any board, ever -- the exact "undrawable card"
+failure mode `CD-18`'s own reasoning elsewhere in the spec warns about by
+analogy (a rule that is fully implemented, wired in, and never reachable).
+
+This was caught empirically, not by inspection: the first hand-built test
+for item 3 (a Rock blocking the slow spawn's only direct route, with a
+longer detour already open) converged with `edits_applied == 0` --
+`_repair_fairness_step` never even tried the segment, because its
+candidate cell was never a member of `hi_path - lo_path` to begin with.
+
+**Resolution implemented (`balance.py`, `_repair_fairness_step`):** item 3
+is tried as a *second, separate pass* after the path-driven items 1-2 both
+fail for every path candidate -- every segment in the caller-supplied
+`rock_segments` is tried directly (not filtered by path membership),
+in a deterministic hash order keyed by each segment's first cell. This is
+the most defensible reading available: it is the only way item 3 can ever
+execute at all, it reuses the exact same `improves()`/`_score_better`
+acceptance test as items 1-2 (so the net effect on `MG-11`/`MG-14` is
+judged identically regardless of which vocabulary item produced it), and
+it needs no new concept beyond "try reverting what you've recorded, keep
+it if it helps."
+
+**What would falsify this reading:** if a future test shows a board where
+trying *every* recorded segment unconditionally (rather than some
+narrower, path-proximity-based subset) causes a performance problem at
+real board sizes, or where it accepts a revert that a human reviewer
+would consider the wrong fix for the specific gap at hand. Measured
+against the real pipeline (`generate_balanced_board`, 5 sizes x 10 seeds,
+see `reference/PROGRESS.md`), this did not happen: `MG-6`, `MG-11` and
+`MG-14` all reached 100% and no case needed `max_attempts`'s own fallback.
+
+**No separate `MG-7` re-check is needed for a revert**, for the same
+reason `_try_retype_elbow_to_tee` needs none: reverting a segment is the
+literal inverse of `generate_layer3`'s own accretion, which only ever
+rocked that segment after confirming `MG-6` and `MG-7` both still held
+for every spawn -- undoing it can only ever restore carried pairs, never
+remove any, so it is monotonically connectivity-improving in the same
+sense `MG-18` and layer 3 already are ("only ever helps or does
+nothing").
+
+**`edits_applied` counts loop iterations, not raw cells touched.** Items
+1-2 always edit exactly one cell, so this distinction never mattered
+before. A segment revert can touch 2-4 cells in a single counted
+iteration. Re-reading `MG-19`'s "capped at 3% of cells" as "capped at 3%
+of *edit iterations*" is a deliberate choice, not an oversight: the
+alternative (counting every cell a revert touches against the budget)
+would need `_repair_fairness_step`'s return type to change from "the
+edited cell" to "cells touched", which an existing test
+(`test_oscillation_guard_excludes_cells_used_by_three_or_more_spawns`)
+already asserts is a `GridPos` it compares directly against a candidate
+cell -- changing that contract to fix an edge case this item newly
+introduces was judged the worse trade. Revisit if a real board is found
+where this reading lets the 3%-of-cells intent be meaningfully exceeded
+in raw cell count.
+
+### `generate_balanced_board`'s attempt-key convention and retry bound
+
+`MG-24` defines `AttemptKey(i) = splitmix64(RootKey ^ 0xD1B54A32D192ED03*(i+1))`
+and `MG-19` says only "retry with `AttemptKey(i+1)`" on rejection -- it
+never states whether the *first* attempt uses the raw `RootKey` or
+`AttemptKey(0)` already. Both are internally consistent readings (the
+retry instruction only constrains what happens *after* a rejection).
+
+**Resolution implemented:** every attempt, `0 <= i < max_attempts`,
+including the first, runs under `attempt_key(root_key, i)` -- never the
+raw `root_key` directly. This was chosen over the alternative (raw
+`root_key` for attempt 0, `AttemptKey(0)` only from the first retry
+onward) for one reason: it needs no special case. A single `for
+attempt_index in range(max_attempts): key = attempt_key(root_key,
+attempt_index)` loop is the entire retry mechanism, with no branch
+distinguishing "the first try" from "a retry" -- which is also truer to
+`MG-24`'s own framing of `AttemptKey` as *the* per-attempt seed, not as a
+fallback that only exists once something has already gone wrong. This
+does **not** change `generator.generate_board`'s existing behaviour or
+any existing test of it: `generate_board(n, root_key)` is untouched and
+still takes `root_key` directly, because `generate_balanced_board` is a
+new function alongside it, not a replacement in place (see
+`reference/PROGRESS.md`).
+
+**`max_attempts` (default 8) exists because the spec states no retry
+bound at all.** An unbounded retry loop is a real risk this codebase has
+already named once (`MG-20`'s "never an unbounded loop ... never fails a
+match start", about collectible placement) and the same defensive posture
+applies here by analogy, even though `MG-20` itself is about a different
+rule: a function that could in principle loop forever on an unlucky
+`RootKey` is worse than one that eventually gives up and honestly reports
+`converged=False`. 8 was chosen, not derived: the measured sweep in
+`reference/PROGRESS.md` (5 sizes x 10 seeds, 50 boards total) needed at
+most 7 attempts for any board and converged 50/50 within that budget, so
+8 is headroom over an empirical maximum, not a value with its own
+justification from the spec text. Revisit if a real board is ever found
+that needs more.
