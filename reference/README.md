@@ -39,6 +39,9 @@ reference/
                        layers 1-3 + MG-18 + MG-19, with MG-24's own
                        retry-on-reject -- use this, not generate_board,
                        unless you specifically need the pre-MG-19 pipeline
+    diversity.py       MG-9, MG-10: k-shortest-paths route diversity and
+                       the non-Apron route-overlap cap. A measurement, not
+                       (yet) a repair -- see PROGRESS.md
   tests/
     test_tiles.py
     test_transit.py
@@ -50,6 +53,7 @@ reference/
     test_routes.py
     test_layer3.py
     test_balance.py
+    test_diversity.py
   OPEN_QUESTIONS.md     ambiguities found in the spec and how they were resolved
   PROGRESS.md           what's implemented, what's next
 ```

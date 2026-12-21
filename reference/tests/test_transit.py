@@ -420,5 +420,102 @@ class SolveCostWithPathTests(unittest.TestCase):
             self.assertEqual(abs(a.x - b_cell.x) + abs(a.y - b_cell.y), 1)
 
 
+class RestrictedShortestPathTests(unittest.TestCase):
+    """`restricted_shortest_path`: the MG-9 (diversity.py) spur-search
+    primitive. With no restrictions and no explicit entry direction it
+    must agree with `solve_cost_with_path` exactly; its two restriction
+    parameters (`excluded_cells`, `excluded_edges`) and the `entry_dir`
+    mid-route resume case are each exercised directly.
+    """
+
+    def test_unrestricted_call_matches_solve_cost_with_path_on_every_existing_fixture(self):
+        """Regression guard: this new method must reproduce the existing,
+        already-tested method's output bit-for-bit when given no
+        restrictions -- same diamond fixture as
+        test_MG19_path_prefers_the_cheaper_route_and_agrees_with_its_own_cost.
+        """
+        b = Board(2)
+        start, hub_cell = GridPos(0, 0), GridPos(1, 1)
+        via_elbow, via_cross = GridPos(1, 0), GridPos(0, 1)
+        b.set_mask(start, 15)
+        b.set_mask(via_elbow, 3)
+        b.set_mask(via_cross, 15)
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        self.assertEqual(
+            g.restricted_shortest_path(start, {hub_cell}),
+            g.solve_cost_with_path(start, {hub_cell}),
+        )
+
+    def test_excluded_cells_forces_the_alternate_route(self):
+        b = Board(2)
+        start, hub_cell = GridPos(0, 0), GridPos(1, 1)
+        via_elbow, via_cross = GridPos(1, 0), GridPos(0, 1)
+        b.set_mask(start, 15)
+        b.set_mask(via_elbow, 15)
+        b.set_mask(via_cross, 15)
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        result = g.restricted_shortest_path(start, {hub_cell}, excluded_cells={via_cross})
+        self.assertEqual(result, (SolveCost(0, 2 * STEP_MILLI), [start, via_elbow, hub_cell]))
+
+    def test_excluded_cells_can_make_the_hub_itself_unreachable(self):
+        b = Board(3)
+        start, mid, hub_cell = GridPos(0, 0), GridPos(1, 0), GridPos(2, 0)
+        b.set_mask(start, 15)
+        b.set_mask(mid, 15)
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        self.assertIsNone(g.restricted_shortest_path(start, {hub_cell}, excluded_cells={mid}))
+
+    def test_excluded_edges_forbids_one_specific_step_but_not_others(self):
+        """Both (0,0)->(1,0) and (0,0)->(0,1) lead to the Hub in one more
+        hop; excluding the first must not block the second."""
+        b = Board(2)
+        start, hub_a, hub_b = GridPos(0, 0), GridPos(1, 0), GridPos(0, 1)
+        b.set_mask(start, 15)
+        b.set_mask(hub_a, 15)
+        b.set_mask(hub_b, 15)
+        g = TransitGraph(b)
+        result = g.restricted_shortest_path(
+            start, {hub_a, hub_b}, excluded_edges={(start, hub_a)}
+        )
+        self.assertEqual(result, (SolveCost(0, STEP_MILLI), [start, hub_b]))
+
+    def test_entry_dir_none_means_a_fresh_departure_with_no_carries_requirement(self):
+        """A Dead End origin can still depart (TM-12 `source()`); matches
+        `first_departures`' own behaviour, not `edges_from`'s."""
+        b = Board(2)
+        start, hub_cell = GridPos(0, 0), GridPos(1, 0)
+        b.set_mask(start, E)
+        b.set_mask(hub_cell, W)
+        g = TransitGraph(b)
+        result = g.restricted_shortest_path(start, {hub_cell})
+        self.assertEqual(result, (SolveCost(0, STEP_MILLI), [start, hub_cell]))
+
+    def test_entry_dir_given_resumes_mid_route_under_the_carries_constraint(self):
+        """Resuming at a Straight with entry_dir=W (as if just arrived from
+        the west) must require the W-E pair, exactly like `edges_from` --
+        not the unconstrained `first_departures` relaxation."""
+        b = Board(3)
+        mid, hub_cell = GridPos(1, 0), GridPos(2, 0)
+        b.set_mask(mid, 10)  # STRAIGHT, E-W: carries (W, E)
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        result = g.restricted_shortest_path(mid, {hub_cell}, entry_dir=W)
+        self.assertEqual(result, (SolveCost(0, STEP_MILLI), [mid, hub_cell]))
+
+    def test_entry_dir_given_on_a_dead_end_resume_point_is_unreachable(self):
+        """The counterpart of the previous test: resuming a Dead End with a
+        real entry direction *does* require `carries`, and a Dead End never
+        carries any pair (TM-11) -- unlike departing from it fresh."""
+        b = Board(2)
+        mid, hub_cell = GridPos(0, 0), GridPos(1, 0)
+        b.set_mask(mid, E)  # Dead End, opening East only
+        b.set_mask(hub_cell, 15)
+        g = TransitGraph(b)
+        self.assertIsNone(g.restricted_shortest_path(mid, {hub_cell}, entry_dir=W))
+
+
 if __name__ == "__main__":
     unittest.main()

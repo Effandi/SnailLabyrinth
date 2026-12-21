@@ -656,3 +656,116 @@ most 7 attempts for any board and converged 50/50 within that budget, so
 8 is headroom over an empirical maximum, not a value with its own
 justification from the spec text. Revisit if a real board is ever found
 that needs more.
+
+---
+
+## OQ-13 — `MG-9`'s "edge-disjoint over >= 50% of their length" is
+## inherently a pairwise relation, and the spec does not say over which
+## pair it must hold, nor whether `MG-10`'s Hub cells are meant to be
+## excluded from its own count
+
+**The literal text:**
+
+```
+MG-9:  >= 2 routes within 1.25 x C(s) that are edge-disjoint over
+       >= 50% of their length (k-shortest-paths, k=4).
+MG-10: No non-Apron cell lies on the optimal route of more than 2
+       of the 4 spawns.
+```
+
+**`MG-9`'s gap.** "Edge-disjoint over >= 50% of their length" describes a
+relationship *between two routes*, not a property either route has on its
+own, and not a property of a whole candidate set taken together. The
+clause names neither which two routes nor how many pairs must satisfy it.
+`k-shortest-paths, k=4` reads as "search a small pool of 4 near-optimal
+candidates for a satisfying pair", not "every pair among the 4 must
+qualify" -- a stricter reading would make the guarantee fail on boards
+with, say, one genuinely novel detour and three trivial near-duplicates of
+it, which is exactly the kind of board the guarantee exists to flag as
+*not yet* diverse enough, so demanding all-pairs would make the check
+reject boards for the wrong reason (lack of universal diversity among
+near-duplicates) instead of the right one (lack of any real alternative at
+all).
+
+**Resolution implemented (`diversity.py`, `mg9_holds`):** take the
+`k_shortest_paths_to_hub` pool, restrict to those within `1.25 x C(s)`,
+and accept if **any single pair** is edge-disjoint over `>= 50%` of
+**each** route's own length (`_edge_disjoint_over_half_its_length` is
+checked both directions, since the two routes can differ in length). "Of
+their length" is read as edge *count*, matching `MG-2`'s own `L` (tile
+count, i.e. edges traversed) rather than cost-weighted length -- the
+phrase sits right after `C(s)`'s own cost-based budget clause, but a
+second, cost-weighted notion of "length" for the disjointness fraction
+itself would need its own threshold and the spec gives none; plain edge
+count is the simpler reading and is what `MG-10`'s sibling clause ("lies
+on... more than 2... spawns", a plain count) already treats "how much of a
+route" as meaning elsewhere in the same guarantee table.
+
+**What would falsify this reading:** a future increment that needs `MG-9`
+wired into the repair loop (the way `MG-11`/`MG-14` were in increment 8)
+and finds the "any one satisfying pair" acceptance criterion produces
+boards a human playtester would call monotonous despite passing. The
+measurement in `reference/PROGRESS.md` only observes the current
+generator's (`MG-16`..`MG-19`) pass rate under this reading; it does not
+validate the reading itself against actual play.
+
+**`MG-10`'s Hub-exclusion gap, resolved the same way `GE-1`/`GE-2` already
+settle it:** "no **non-Apron** cell" is explicit that Apron is exempted,
+but every spawn's optimal route ends *at* a Hub cell by construction
+(`GE-2`), so if Hub cells counted, this guarantee would fail on every
+single board, unconditionally -- clearly not the intent. `mg10_holds`
+exempts `hub_cells(n)` together with `apron_cells(n)`, read as the
+guarantee implicitly inheriting `GE-1`'s framing of Hub-and-Apron as the
+one shared endpoint neighbourhood every route is expected to converge on,
+not a "non-Apron" congestion problem. `GE-4`'s own point -- the Hub's 8
+outward edges are deliberately *not* a bottleneck -- supports this: the
+guarantee's entire purpose is to catch congestion the generator could
+plausibly avoid, and the Hub's convergence is not avoidable by any
+generator, so excluding it from the count is the only reading under which
+the guarantee can ever be *useful* rather than vacuously false.
+
+---
+
+## OQ-14 — the k-shortest-paths search applies each spur's "forbidden
+## next step" everywhere in the spur sub-search, not only at the spur's
+## own first edge (Yen's algorithm's textbook placement)
+
+Textbook Yen's algorithm removes a candidate-blocking edge **only** from
+the spur node's own outgoing edge set for that one spur attempt -- the
+rest of the spur sub-search graph is left untouched, because in a plain
+edge-weighted graph a node carries no memory of how it was entered, so
+there is nothing else to restrict.
+
+`G_T`'s nodes are `(cell, entryDir)` pairs (`TM-12`), not bare cells, and
+`k_shortest_paths_to_hub`'s `root_path`/`excluded_cells` bookkeeping is
+expressed in **cells**, projected down from the node-level graph for
+simplicity (matching `solve_cost_with_path`'s own cell-sequence return
+type, which this module builds directly on). Re-deriving the *exact*
+textbook placement -- excluded only at the one specific node-level edge
+leaving the spur node, keyed by its actual entry direction, and nowhere
+else in the sub-search -- would need the exclusion set to carry entry
+directions too, and `restricted_shortest_path`'s `excluded_edges` parameter
+intentionally does not (it is checked by `(from_cell, to_cell)`, applied at
+every node the spur search visits, not only the spur node itself).
+
+**Why this is safe rather than merely convenient:** the effect is to
+additionally forbid the exact `(from_cell, to_cell)` step *anywhere* it
+might recur deeper in the spur search, not only at the spur node. This can
+only ever **shrink** the search's option set relative to the textbook
+placement -- it never allows a step textbook Yen's would forbid, and the
+one thing it can do wrong is occasionally miss a legitimate shortest path
+that happens to reuse that exact directed cell-pair step somewhere
+unrelated later in the route. `k_shortest_paths_to_hub` is already an
+approximate tool for `MG-9`'s own stated purpose (populating a diversity
+pool to search for *one* satisfying pair within, not a provably-exact
+enumeration the rest of the spec depends on for correctness the way
+`MG-6`/`MG-7` do), so a documented conservative narrowing is an acceptable
+trade for not needing a second, direction-aware exclusion mechanism.
+
+**What would falsify this reading:** a board where this conservative
+exclusion causes `k_shortest_paths_to_hub` to return fewer than 4 routes
+even though a human given the same board could find 4 genuinely distinct
+ones by hand -- i.e. a case where the narrowing actually costs something
+observable, not merely a theoretical gap. None of this increment's test
+fixtures or the measurement sweep in `reference/PROGRESS.md` hit this;
+revisit if one is found.
