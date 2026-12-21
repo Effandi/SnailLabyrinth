@@ -274,6 +274,111 @@ class TransitGraph:
                 offer(nxt, priority + tau_cost + step_cost, r_milli + tau_cost, l_milli + step_cost, node)
         return None
 
+    def restricted_shortest_path(
+        self,
+        root_cell: GridPos,
+        hub_cells: Iterable[GridPos],
+        entry_dir: Optional[int] = None,
+        excluded_cells: Optional[Set[GridPos]] = None,
+        excluded_edges: Optional[Set[Tuple[GridPos, GridPos]]] = None,
+    ) -> Optional[Tuple["SolveCost", List[GridPos]]]:
+        """The weighted shortest path from `root_cell` to any Hub cell, with
+        two restrictions `solve_cost_with_path` has no need for. Built for
+        `diversity.py`'s Yen's-algorithm spur search (`MG-9`); kept as its
+        own method rather than adding parameters to `solve_cost_with_path`,
+        for the same reason that method was kept separate from `solve_cost`
+        -- every existing caller of the unrestricted search pays nothing for
+        a case it never hits.
+
+        `entry_dir`: if `None` (the default), `root_cell` is a genuine
+        fresh departure point -- `first_departures` (`TM-12 source()`),
+        exactly `solve_cost_with_path`'s own start. If given, `root_cell` is
+        instead treated as **already arrived**, via that direction, from
+        some earlier step not represented here -- i.e. the search begins at
+        the single real graph node `TransitNode(root_cell, entry_dir)` and
+        is immediately subject to `carries`-gated `weighted_edges_from`,
+        with no free first hop. A spur search resuming mid-route (anywhere
+        but the route's true start) must use this, not a fresh departure --
+        the snail did not just come to rest on `root_cell`, it transited
+        into it, and `carries` depends on which side it came in through.
+
+        `excluded_cells`: cells the search may never enter at all (a prior
+        root path's own interior cells, forcing the result loopless --
+        Yen's algorithm's own requirement). `excluded_edges`: specific
+        directed `(from_cell, to_cell)` steps the search may never take
+        (the step a previously-found path already took from this same
+        root, so the new search is forced to diverge from it somewhere).
+
+        Returns `None` if no path exists under these restrictions, exactly
+        like `solve_cost_with_path`.
+        """
+        hub = set(hub_cells)
+        excluded_cells = excluded_cells or set()
+        excluded_edges = excluded_edges or set()
+
+        if entry_dir is None and root_cell in hub:
+            return SolveCost(0, 0), [root_cell]
+
+        best: Dict[TransitNode, Tuple[int, int, int]] = {}
+        parent: Dict[TransitNode, Optional[TransitNode]] = {}
+        heap: List[Tuple[int, TransitNode, int, int]] = []
+
+        def offer(
+            node: TransitNode, priority: int, r_milli: int, l_milli: int, par: Optional[TransitNode]
+        ) -> None:
+            if node.cell in excluded_cells:
+                return
+            prior = best.get(node)
+            if prior is not None and prior[0] <= priority:
+                return
+            best[node] = (priority, r_milli, l_milli)
+            parent[node] = par
+            heapq.heappush(heap, (priority, node, r_milli, l_milli))
+
+        def reconstruct(node: TransitNode) -> List[GridPos]:
+            cells = []
+            cur: Optional[TransitNode] = node
+            while cur is not None:
+                cells.append(cur.cell)
+                cur = parent[cur]
+            cells.append(root_cell)
+            cells.reverse()
+            return cells
+
+        if entry_dir is None:
+            for node, _d in self.first_departures(root_cell):
+                if (root_cell, node.cell) in excluded_edges:
+                    continue
+                if node.cell in hub:
+                    if node.cell in excluded_cells:
+                        continue
+                    return SolveCost(0, STEP_MILLI), [root_cell, node.cell]
+                offer(node, STEP_MILLI, 0, STEP_MILLI, None)
+        else:
+            start = TransitNode(root_cell, entry_dir)
+            for nxt, tau_cost, step_cost in self.weighted_edges_from(start):
+                if (root_cell, nxt.cell) in excluded_edges:
+                    continue
+                if nxt.cell in hub:
+                    if nxt.cell in excluded_cells:
+                        continue
+                    return SolveCost(tau_cost, step_cost), [root_cell, nxt.cell]
+                offer(nxt, tau_cost + step_cost, tau_cost, step_cost, None)
+
+        while heap:
+            priority, node, r_milli, l_milli = heapq.heappop(heap)
+            if best.get(node) != (priority, r_milli, l_milli):
+                continue  # stale entry superseded by a cheaper one
+            if node.cell in hub:
+                return SolveCost(r_milli, l_milli), reconstruct(node)
+            for nxt, tau_cost, step_cost in self.weighted_edges_from(node):
+                if nxt.cell in excluded_cells:
+                    continue
+                if (node.cell, nxt.cell) in excluded_edges:
+                    continue
+                offer(nxt, priority + tau_cost + step_cost, r_milli + tau_cost, l_milli + step_cost, node)
+        return None
+
 
 # MG-2: "milli-card-actions for a Delta-quarter-turn; Delta=2 costs 1.6
 # because ANY does it in one card." These are authored constants from the

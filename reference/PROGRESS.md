@@ -3,9 +3,53 @@
 Read this file first if you are resuming this build. It records exactly
 what is implemented, what is tested, and what the next increment should be.
 
-## Status: increment 8 of N — `MG-19` vocabulary item 3 (rock-segment
-## revert) and wiring `repair_balance` into the real generator, with
-## `MG-24`'s own retry-on-reject
+## Status: increment 9 of N — `MG-9`/`MG-10` route diversity
+## (k-shortest-paths and the non-Apron route-overlap cap)
+
+> **Process note, read before opening another PR — this is now the
+> SECOND time this note has had to report the merge situation getting
+> worse, not better, since the previous run wrote it down.**
+>
+> At the start of this increment, **eleven** PRs existed (`#1`-`#11`),
+> and **still none had been merged** -- `main` still has no `reference/`
+> directory at all. The real lineage, unchanged in shape from increment
+> 8's own note, just one link longer: `main` -> `#4`
+> (`reference/map-generation`) -> `#5`
+> (`reference/map-generation-layers-1-2`) -> `#7`
+> (`reference/dead-end-repair-mg18`) -> `#8`
+> (`reference/mg7-mg18-wiring-layer3-accretion`) -> `#9`
+> (`reference/mg19-repair-loop`) -> `#10`
+> (`reference/mg19-rock-revert-and-balanced-generator`, increment 8's own
+> PR, still unmerged) -> **this increment's PR, branched from `#10` and
+> opened against it, continuing the stack.** Two more PRs appeared since
+> increment 8's note: `#11` (`reference/tile-model-connectivity`, open,
+> yet another independent restart of increment 1 against `main`) and, for
+> the first few minutes of *this run*, a locally-built, never-pushed,
+> independently-rediscovered restart of increment 1 with its own 41
+> passing tests and its own independently-arrived-at version of
+> `OPEN_QUESTIONS.md` OQ-1 -- found and discarded the moment `git push`
+> was rejected, before anything reached the remote. **That is the fifth
+> time this exact restart has happened** (after `#1`/`#3`, `#6`,
+> increment 8's own discarded restart, and this run's), and every single
+> time it has been caught before pushing is still luck, exactly as
+> increment 8's note already said. `#6` (`reference/tile-connectivity-
+> transit-graph`) also remains open and unmerged, a third redundant
+> `main`-based restart alongside `#11`.
+>
+> **If you are a human reading this: the chain (`#4` through `#10`, then
+> this increment's PR) is real, tested, working code -- 253 tests passing
+> as of this increment, zero failures, and it needs one decision from you:
+> merge it in order into `main`, or say explicitly that the project
+> restarts clean.** Every run so far has made real forward progress and
+> then handed the exact same unresolved question to the next one. This
+> note will keep reappearing, longer each time, until that merge happens.
+> `#6` and `#11` are redundant with the merged chain's own increment 1 and
+> can simply be closed once the chain lands -- they were never continued
+> past increment 1 by any run, confirmed by their commit logs.
+
+> **Superseded process note from increment 8, kept for the historical
+> record below this line, not because it is still the current ask --
+> see the note above instead:**
 
 > **Process note, read before opening another PR — the situation this
 > note keeps describing is STILL not fixed, and this run repeated it a
@@ -50,6 +94,216 @@ what is implemented, what is tested, and what the next increment should be.
 > same situation again, because every run so far has.
 
 ### Implemented this increment
+
+**`MG-9`/`MG-10`: near-optimal route diversity and the non-Apron
+route-overlap cap.** New module `snail_labyrinth/diversity.py`, built on
+top of `transit.py`'s existing `solve_cost_with_path` plus one new
+addition to `transit.py` itself:
+
+- **`TransitGraph.restricted_shortest_path`** (new method on `transit.py`,
+  additive — every existing method, including `solve_cost_with_path`
+  itself, is untouched and this run's full 253-test suite confirms
+  nothing regressed). The weighted shortest path from a given cell to any
+  Hub cell, with two restrictions `solve_cost_with_path` has no need for:
+  `excluded_cells` (cells the search may never enter) and `excluded_edges`
+  (specific directed `(from_cell, to_cell)` steps it may never take), plus
+  an `entry_dir` parameter so the search can resume **mid-route** under
+  the correct `carries` constraint rather than always starting as a fresh,
+  unconstrained departure. This is the primitive `MG-9`'s k-shortest-paths
+  spur search needs and `solve_cost_with_path` does not; kept as its own
+  method rather than adding parameters to that one, for the same reason
+  `solve_cost_with_path` was itself kept separate from `solve_cost` —
+  every existing caller of the simpler method pays nothing for a case it
+  never hits.
+- **`k_shortest_paths_to_hub`** — a Yen's-algorithm variant producing up
+  to `k` loopless, strictly-cost-ordered paths from a spawn to any Hub
+  cell, starting with the true optimum. See `OPEN_QUESTIONS.md` OQ-14 for
+  the one deliberate, documented conservative simplification (an
+  exclusion is applied throughout a spur sub-search rather than only at
+  the spur's own first edge, the textbook placement) and why it can only
+  ever narrow the result, never produce a wrong one.
+- **`path_cost`** — recomputes a path's `SolveCost` by replaying
+  `TM-12`/`MG-2` directly over its consecutive cells. This is what lets
+  the k-shortest search glue a root prefix and a spur suffix together at
+  an arbitrary splice point without separately tracking and combining two
+  partial `(R, L)` accumulators across the join.
+- **`mg9_holds`** — `MG-9`'s guarantee itself: among a candidate pool
+  (normally `k_shortest_paths_to_hub`'s own output), is there a pair both
+  within `1.25 x C(s)` of the optimal cost that are edge-disjoint over
+  `>= 50%` of *each* route's own length? See `OPEN_QUESTIONS.md` OQ-13 for
+  why this has to be read as "some one satisfying pair among the pool",
+  not "every pair in the pool" — the clause is inherently pairwise and the
+  spec does not say which pair, and the stricter all-pairs reading would
+  make the guarantee fail for the wrong reason on a board with one
+  genuinely good detour and several trivial near-duplicates of it.
+- **`path_union_overlap_counts`** / **`mg10_holds`** — `MG-10`'s
+  guarantee: no non-Apron cell lies on the optimal route of more than 2 of
+  the 4 spawns. Hub cells are exempted alongside Apron (`OPEN_QUESTIONS.md`
+  OQ-13's second half) — every route converges on the Hub by construction
+  (`GE-2`), so counting it would fail every board unconditionally, which
+  is plainly not the rule's intent.
+
+**Deliberately not done this increment, matching the precedent `MG-11`/
+`MG-14` set across increments 7-8:** neither guarantee is wired into
+`balance.py`'s repair loop. Both are built, tested, and measured as a
+standalone check first; see "What this increment's measurement shows,
+honestly" below for why that precedent held for `MG-10` but arguably did
+not for `MG-9`, and "Next increment" for the resulting recommendation.
+
+**`reference/tests/test_transit.py`**, extended — 7 new tests on
+`restricted_shortest_path`: an unrestricted call reproduces
+`solve_cost_with_path`'s own output exactly (the regression guard for the
+"untouched" claim above); `excluded_cells` forcing the alternate route of
+a diamond fixture and making the Hub itself unreachable; `excluded_edges`
+blocking one specific step without affecting a different one from the
+same cell; `entry_dir=None` keeping the free-departure (`first_departures`)
+relaxation on a Dead End origin; and `entry_dir` given correctly imposing
+the `carries` constraint on resume, both on a Straight that satisfies it
+and a Dead End that cannot.
+
+**`reference/tests/test_diversity.py`**, new — 24 tests: `route_edges` and
+`path_cost` in isolation (including a path that is not actually legal in
+`G_T` being rejected, not silently mis-costed); `k_shortest_paths_to_hub`
+on a hand-built diamond (exactly 2 distinct routes, `k=4` correctly
+returns only 2), an unreachable board (returns `[]`, never raises), a
+Rock cutting one of two routes, `k=1` agreeing exactly with
+`solve_cost_with_path`, and a 3x3 fully-open grid whose 6 equal-cost
+monotone lattice paths force the search to find 4 *distinct* routes among
+many ties — checking determinism, loopless-ness, pairwise distinctness,
+non-decreasing cost, and that every returned cost agrees with `path_cost`
+replayed over the same cells; `mg9_holds` against hand-built candidate
+lists pinning the pairwise logic, the `1.25x` budget (including exactly at
+its boundary), and the `50%`-disjoint boundary exactly (shown via an
+explicit shared-edge count, not just an assertion); `path_union_
+overlap_counts` and `mg10_holds` on hand-built multi-spawn path sets
+(Hub/Apron exemption, exactly-2-sharers passing, 3-sharers failing); and
+one real-board smoke test (`generate_board`, `N=8`) confirming the whole
+pipeline runs end to end against real `GE-1`/`GE-5` geometry and that
+`mg10_holds`'s per-spawn "optimal route" agrees with
+`k_shortest_paths_to_hub`'s own first entry for the same spawn.
+
+### What this increment's measurement shows, honestly
+
+Running `k_shortest_paths_to_hub` (`k=4`) and both guarantees against
+`generate_balanced_board`'s real output, 5 sizes x 10 seeds (50 boards,
+200 spawns — the same sweep increments 7-8 used, for direct comparability):
+
+| Metric | Result |
+|---|---|
+| `MG-10` (boards, no non-Apron cell on > 2 spawns' optimal route) | **49/50 (98%)** |
+| `MG-9` (spawns with a qualifying route-diversity pair, per-spawn) | **73/200 (36.5%)** |
+| Wall-clock for the sweep | 287.5 s (dominated by `k_shortest_paths_to_hub`'s repeated restricted Dijkstra calls per spur point, not by `generate_balanced_board` itself — see the performance note below) |
+
+**Read these two numbers very differently, and that is the honest
+conclusion, not a hedge:**
+
+1. **`MG-10` essentially already holds, for free, as a side effect of
+   `MG-7`'s vertex-disjoint-routes guarantee and `MG-19`'s own fairness
+   repair** — neither was built with `MG-10` in mind, but a generator that
+   already keeps routes from converging too early (`MG-7`) and keeps
+   spawn costs close together (`MG-11`) leaves little room for non-Apron
+   congestion as a side effect. **This repeats the `MG-10`-shaped half of
+   the precedent exactly**: like `MG-6`/`MG-7` before any dedicated repair
+   existed for them, the guarantee is already satisfied almost everywhere
+   without one. The single failing board (1/50) is not investigated
+   further this increment — at this pass rate, a dedicated repair is very
+   likely premature engineering for a problem that barely exists; revisit
+   only if a larger sweep (closer to the `10^4`-seed CI harness `V1`
+   explicitly defers, §13.2) finds a materially worse rate.
+2. **`MG-9` does *not* already hold anywhere close to as often, and this
+   is a real, structural finding, not noise.** 36.5% is a long way from
+   "the guarantee basically holds already" — unlike `MG-10`, nothing in
+   the existing pipeline (`MG-16`-`MG-19`) was ever selecting *for* route
+   diversity; `MG-7` guarantees two routes exist that a single Rock
+   cannot cut *both* of, which is a much weaker claim than "two routes
+   exist that are actually substantially different from each other." A
+   board can satisfy `MG-7` with two routes that diverge for exactly one
+   cell and are otherwise identical, which `MG-9` correctly rejects and
+   `MG-7` has no reason to. **This is the one place this increment's
+   precedent-following ("measure first, wire a repair later only if
+   needed") should probably *not* be followed all the way through without
+   comment** — see "Next increment".
+
+**Performance honesty, separate from the correctness measurement above:**
+287.5 s for 50 boards is dominated entirely by `k_shortest_paths_to_hub`,
+not by map generation — `N=24`'s 10 boards alone took ~170 s of that
+total, growing faster than linearly in `N` (each spur point's search
+re-walks a large fraction of the board, and the number of spur points
+grows with path length, which itself grows with `N`). This is fine for a
+one-off measurement or a per-match generation-time check (a real match
+only ever generates *one* board, not 50), but **it is not fast enough to
+add to the committed test suite's own sweep** at anything past a small
+board — consistent with why `test_diversity.py`'s own real-board test
+stays at `N=8` and this increment's 50-board measurement was run as a
+one-off script, not committed as a test. If `MG-9` does get wired into a
+repair loop (see "Next increment"), that repair will need to call
+`k_shortest_paths_to_hub` sparingly (e.g. only for the spawns `MG-11`'s
+own loop is already re-examining), not in an outer sweep over every
+spawn on every iteration.
+
+### Next increment
+
+**Two candidates, and the honest measurement above points at a real
+choice rather than letting elimination order decide it, for the first
+time since increment 6:**
+
+1. **Wire `MG-9` into `balance.py`'s repair loop**, the way `MG-19`
+   eventually got its own revert-the-rock-segment item for the gap
+   increment 7 found. The measurement above (36.5%) is a stronger signal
+   that something is structurally missing than any prior increment's
+   "before" number was for `MG-11`/`MG-14` (16%/44%) or `MG-6` (99.5%) —
+   this is the first guarantee this project has measured where the
+   existing repair machinery has **no mechanism that even indirectly
+   helps it**, rather than a partial one. A repair here would need its
+   own vocabulary (something like: when a spawn's `MG-9` check fails, find
+   its first good alternative spur and nudge the *shared* prefix segment
+   with items 1-2's existing re-orient/retype moves) and its own
+   `improves()` notion, since `_score`/`_score_better` currently only
+   knows about `MG-11`/`MG-14`.
+2. **`MG-20`-`MG-23` (collectible placement)** — unchanged from every
+   prior increment's assessment, still fully unstarted, and does not
+   depend on `MG-9` either way.
+
+Given the measurement above, (1) is recommended over (2) for the next
+run, but this is a recommendation, not a directive the way the previous
+"next by elimination" calls were — a human who reads this and disagrees
+with reading 36.5% as worth a dedicated repair (rather than, say, a
+larger `k` or a cheaper diversity proxy) should feel free to redirect
+without re-litigating anything already decided in `OPEN_QUESTIONS.md`.
+
+**After either**, still unchanged: `MG-24`'s remaining piece (`MapDigest`
+and a real top-level `generate(seed, settings) -> Board` entry point),
+then sections 4-11 (`MV-*`, `CD-*`, `AS-*`, `FZ-*`, `MR-*`, `MP-*`,
+`PR-*`, `DS-*`) — all still ahead.
+
+**On PR basing:** this increment's PR targets `#10`'s branch
+(`reference/mg19-rock-revert-and-balanced-generator`), continuing the
+stack, for the same reason increment 8 gave and the process note above
+restates more urgently: a `main`-based PR here would duplicate six other
+PRs' entire accumulated diff inside this one.
+
+### How to verify this increment
+
+```
+cd reference
+python3 -m unittest discover -v
+```
+
+Last run: **253 tests, all passing, 0 failures, 0 errors** (222 carried
+over from increments 1-8 + 7 new in `tests/test_transit.py` +
+24 new in `tests/test_diversity.py`; `222 + 7 + 24 == 253`, checked
+directly against `python3 -m unittest discover`'s own count, same
+verification discipline increment 8 used). Took 79.8 s on this machine —
+essentially unchanged from increment 8's "roughly a minute and a half",
+confirming the new tests' own small, hand-built fixtures (not the
+50-board measurement above, which is deliberately *not* part of the
+committed suite — see the performance note above) add negligible time.
+
+---
+
+### Increment 8's summary, for history
+
+### Implemented that increment
 
 `MG-19`'s own vocabulary item 3 ("revert one accreted rock segment") and
 the retry-on-reject wiring into a real generator entry point, closing the
