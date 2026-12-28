@@ -3,6 +3,207 @@
 Read this file first if you are resuming this build. It records exactly
 what is implemented, what is tested, and what the next increment should be.
 
+## Status: increment 10 of N — `MG-20`/`MG-21`/`MG-22` collectible
+## placement (dart-throwing, density counts, C4-orbit gems/upgrades)
+
+> **Process note.** At the start of this run, **twelve** PRs existed
+> (`#1`-`#12`) and still none had been merged -- the real lineage is
+> unchanged in shape from increment 9's own note, one link longer:
+> `main` -> `#4` -> `#5` -> `#7` -> `#8` -> `#9` -> `#10` -> `#12`
+> (`reference/mg9-mg10-route-diversity`, increment 9's own PR, still
+> unmerged) -> **this increment's PR, branched from `#12` and opened
+> against it.** `#6` and `#11` remain open, redundant restarts of
+> increment 1 that were never continued past it. This run's first action
+> on discovering the chain was **not** another silent restart (increments
+> 1-9's own repeated near-misses) -- it was sending the owner a direct
+> notification describing the exact merge decision needed (merge `#4`
+> through `#12` in order, or explicitly restart from `main`), rather than
+> writing a longer version of the same unanswered request into this file
+> for a sixth time. This increment then continues the chain as every
+> increment since `#5` has, because stalling adds nothing the notification
+> does not already cover, and the chain itself stays real, tested, working
+> code regardless of when it gets merged. **If you are a human reading
+> this and have not seen that notification: the decision is still open,
+> and the fix is the same as every prior note has said.**
+
+### Implemented this increment
+
+**`MG-20`: the bounded dart-throwing relaxation ladder.** New module
+`snail_labyrinth/collectibles.py`:
+
+- **`dart_throw_placement`** — "200 darts -> decrement minDistance by 1
+  -> repeat to a floor of 1 -> place fewer and log a Tier-B warning.
+  Never an unbounded loop, never a silent shortfall." A dart draws one
+  uniformly-random candidate index from a real `Stream` (`MG-24` names
+  "darts" explicitly as one of the processes that needs a genuine
+  sequential stream, not a stateless `CellHash`); accepted iff not
+  already occupied and at least `min_distance` (Manhattan) from every
+  occupied cell. An `expand` callback lets a caller register more than
+  the bare accepted cell as occupied once a dart lands -- needed below
+  for whole-orbit occupancy. Returns a `PlacementResult` with an explicit
+  `shortfall` count rather than raising or looping unboundedly; there is
+  no logging infrastructure yet to carry the spec's own "log a Tier-B
+  warning" (that is `DS-5`, a much later increment) so the shortfall is
+  surfaced as a plain, inspectable field instead.
+- **`gem_count_for_density`/`upgrade_count_for_density`** (`MG-21`) —
+  `count = round(base x densityFactor x (N/16)**2)`, rounded to the
+  nearest multiple of 4 (gems) or capped at 8 (upgrades), computed over
+  exact `fractions.Fraction` throughout rather than `float` (`MG-24`:
+  "no float accumulation anywhere"). Reproduces the GDD's own "10 gems, 8
+  upgrades" exactly at medium density, `N=16` (the formula's anchor
+  point, `(16/16)**2 == 1`). See `reference/OPEN_QUESTIONS.md` OQ-15 for
+  why this formula is read as governing only the preset-density path, not
+  as something that must reproduce section 3.5's own per-size table away
+  from that anchor (it doesn't, and the spec's own wording suggests that
+  is intentional, not an error to fix).
+- **`place_collectible_orbits`** (`MG-22`'s orbit half) — "Place orbits,
+  not individual items." Resolves a fundamental-domain candidate pool
+  (`fundamental_domain_candidates`, one `rho`-orbit representative per
+  cell, reusing `generator.canonical_representative`/`c4_orbit`),
+  excludes Hub/Apron/Spawn cells (`protected_from_collectibles`) and any
+  cell whose *orbit* contains a Rock, then dart-throws orbit seeds for
+  upgrades first and gems second (gems exclude every cell an upgrade
+  orbit already claimed, the one structural cross-type rule this
+  increment enforces). Sets `TileFlags.HAS_SLOT`/`HAS_GEM` on every
+  placed cell. `generate_collectibles` is the convenience pipeline:
+  resolves `MG-21`'s counts for a given density (or accepts and
+  normalises explicit `custom` totals) and looks up this board size's
+  same-type min distances before calling `place_collectible_orbits`.
+
+**A real bug this increment's own integration test caught, not found by
+inspection:** `fundamental_domain_candidates`'s first version checked
+only the chosen representative cell for Rock, not its three rotated
+siblings. Layer 3's rock accretion (`MG-17`) is **not** C4-symmetric --
+individual cells are chosen by hash order with no orbit awareness at all
+-- so a representative can be open while a sibling is Rock. Placing that
+orbit anyway silently put a collectible on a Rock cell the moment the
+board had gone through the real `generate_board` pipeline;
+`test_no_placed_cell_is_protected_or_rock` and
+`test_real_pipeline_smoke_sweep` (both run against `generate_board`, not
+just hand-built fixtures) failed on first run and pinned this down
+immediately. Fixed by checking every member of `c4_orbit(p, n)`, not
+just `p` itself, in `fundamental_domain_candidates`. Recorded here as the
+concrete reason the project's own integration-against-the-real-pipeline
+test convention (used by every increment since 4) is load-bearing, not
+redundant with the hand-built unit tests.
+
+**Deliberately not done this increment, and why** (see `reference/
+OPEN_QUESTIONS.md` OQ-16 for the full reasoning on the first item):
+
+- **`MG-22`'s single "contested orbit on the diagonals... equidistant
+  between each adjacent pair of spawns".** The literal equidistant point
+  on a main diagonal between two adjacent spawns lands on non-integer
+  coordinates whose two nearest cells are **Hub cells**, for every preset
+  size -- a `FINISH_LOCKED` cell cannot carry a gem, so the strict reading
+  degenerates to exactly what it cannot use. Rather than ship a guessed
+  reinterpretation with low confidence, this one sub-clause is deferred;
+  the ordinary C4-quadruple placement (the overwhelming majority of
+  `MG-22`'s actual content) is implemented and tested.
+- **All of `MG-23`**: the `detour()` cost formula and its on-route/
+  near-route/risky gem bands, the full four-part min-distance table
+  (same-type, cross-type, Hub/Apron, Start Pads), and the 4x4 macro-grid
+  uniformity check. This increment's `COLLECTIBLE_MIN_DISTANCE_DEFAULTS`
+  stands in for `MG-23`'s same-type spacing using section 3.5's own
+  per-size table directly (the same pattern `generator.
+  ACCRETION_DEFAULTS` already established), rather than `MG-23`'s own
+  `max(2, N/8)`/`max(4, N/3)` formula, which disagrees with that table at
+  `N=8` for upgrades -- see `reference/OPEN_QUESTIONS.md` OQ-15 for the
+  full three-way comparison (`MG-21`, `MG-23`, and section 3.5's table)
+  and why the table was chosen as the stand-in. `MG-23` itself should
+  decide, with real code in front of it, whether its formula ever
+  supersedes the table.
+- **Not wired into `balance.generate_balanced_board`.** Collectible
+  placement runs after the board's topology is finalised and repaired
+  (`MG-19`); nothing about `MG-19`'s own repair loop needs to know
+  collectibles exist, and nothing about collectible placement needs
+  `MG-19` to have converged (a board that didn't converge is still a
+  complete, placeable board). Wiring is a thin, mechanical addition for
+  whoever builds the top-level `generate(seed, settings) -> Board` entry
+  point (`MG-24`'s remaining piece, already on every prior increment's
+  "next" list) -- doing it here would be guessing at that function's own
+  shape before it exists.
+
+**`reference/tests/test_collectibles.py`**, new — 39 tests: `manhattan`
+directly; `dart_throw_placement`'s short-circuits (zero/negative count,
+empty candidates, confirmed via a stream double that raises if ever
+drawn from) and its relaxation ladder pinned down exactly with a scripted
+deterministic stream double (not a real PRNG) -- the ladder actually
+walking down through multiple levels to the cell that finally fits, a
+forced shortfall reported at the floor rather than raised, the exact
+bounded number of stream draws (`levels x darts_per_level`), the
+`expand` callback occupying more than the thrown cell while never
+appearing in the output, `already_occupied` blocking candidates up
+front, determinism, and every accepted pair in a result respecting its
+own reported `final_min_distance`; `_round_half_up`/
+`round_to_multiple_of_4` at exact values and ties (exhaustive 0-20 for
+the multiple-of-4 step, checked against an independently-computed
+nearest-multiple reference, not hardcoded expected values);
+`gem_count_for_density`/`upgrade_count_for_density` at the medium/`N=16`
+anchor, multiple-of-4-ness and the upgrade cap across every preset size
+and density, monotonicity across density at fixed size, and an unknown
+density raising `KeyError`; `protected_from_collectibles`'s exact
+composition; `fundamental_domain_candidates`'s count, canonical-
+representative-only membership, protected exclusion, the Rock-on-
+representative and Rock-on-sibling cases (the second pinning down the
+bug fix above), and deterministic row-major order;
+`place_collectible_orbits`'s non-multiple-of-4 rejection, whole-orbit
+placement with correct flags and no gem/upgrade overlap (checked via a
+helper that regroups returned cells into their C4 orbits and asserts
+each is complete, not partial), determinism, and -- against the real
+`generate_board` pipeline with rocks -- no placed cell protected or
+Rock; and `generate_collectibles`'s custom/preset-density argument
+validation, rounding and capping of an explicit custom total, all three
+density presets matching their resolved counts with zero shortfall on a
+fresh `N=16` board, and a small real-pipeline smoke sweep (2 sizes x 3
+seeds, kept modest per this project's established perf-consciousness)
+checking disjointness, in-bounds-ness, and the protected/Rock exclusions
+hold against actual generated boards.
+
+### Next increment
+
+Two candidates, continuing the branch increment 9 already left open
+alongside this one:
+
+1. **`MG-23`** (detour bands, the full min-distance table, uniformity
+   check) — the natural completion of this increment's deferred half,
+   with `reference/OPEN_QUESTIONS.md` OQ-15's three-way formula
+   comparison as a concrete starting point for reconciling (or
+   deliberately not reconciling) `MG-23`'s own same-type-spacing formula
+   against the table this increment used as a stand-in.
+2. **`MG-9` wired into `balance.py`'s repair loop**, per increment 9's
+   own recommendation (36.5% pass rate, a stronger "something is
+   structurally missing" signal than any prior guarantee's own "before"
+   number) — unchanged, still open, still not a directive.
+
+After either: `MG-24`'s remaining piece (`MapDigest` and a real
+top-level `generate(seed, settings) -> Board` entry point, which is also
+the natural place to finally wire collectible placement into the full
+pipeline), then sections 4-11 (`MV-*`, `CD-*`, `AS-*`, `FZ-*`, `MR-*`,
+`MP-*`, `PR-*`, `DS-*`) — all still ahead, unchanged from every prior
+increment's assessment.
+
+**On PR basing:** this increment's PR targets `#12`'s branch
+(`reference/mg9-mg10-route-diversity`), continuing the stack, for the
+reason every increment since `#5` has given: a `main`-based PR here would
+duplicate eight other PRs' entire accumulated diff inside this one.
+
+### How to verify this increment
+
+```
+cd reference
+python3 -m unittest discover -v
+```
+
+Last run: **292 tests, all passing, 0 failures, 0 errors** (253 carried
+over from increments 1-9 + 39 new in `tests/test_collectibles.py`;
+`253 + 39 == 292`, checked directly against `python3 -m unittest
+discover`'s own count). Took 98.4s on this machine -- essentially
+unchanged from increment 9's 79.8s plus this increment's own small,
+hand-built-fixture-dominated additions (the real-pipeline smoke sweep is
+deliberately kept to 2 sizes x 3 seeds for exactly this reason).
+
+---
+
 ## Status: increment 9 of N — `MG-9`/`MG-10` route diversity
 ## (k-shortest-paths and the non-Apron route-overlap cap)
 

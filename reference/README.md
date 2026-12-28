@@ -42,6 +42,11 @@ reference/
     diversity.py       MG-9, MG-10: k-shortest-paths route diversity and
                        the non-Apron route-overlap cap. A measurement, not
                        (yet) a repair -- see PROGRESS.md
+    collectibles.py    MG-20, MG-21, MG-22 (orbit half): the dart-throwing
+                       relaxation ladder, density-driven gem/upgrade
+                       counts, and C4-orbit placement. MG-22's single
+                       contested-diagonal orbit and all of MG-23 are not
+                       yet implemented -- see PROGRESS.md/OPEN_QUESTIONS.md
   tests/
     test_tiles.py
     test_transit.py
@@ -54,6 +59,7 @@ reference/
     test_layer3.py
     test_balance.py
     test_diversity.py
+    test_collectibles.py
   OPEN_QUESTIONS.md     ambiguities found in the spec and how they were resolved
   PROGRESS.md           what's implemented, what's next
 ```
