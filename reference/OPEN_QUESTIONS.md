@@ -769,3 +769,131 @@ ones by hand -- i.e. a case where the narrowing actually costs something
 observable, not merely a theoretical gap. None of this increment's test
 fixtures or the measurement sweep in `reference/PROGRESS.md` hit this;
 revisit if one is found.
+
+## OQ-15 — `MG-21`'s count/rounding formula and `MG-23`'s own same-type
+## min-distance formula each disagree with section 3.5's per-size table,
+## at small N, and the spec gives no rule for which one wins
+
+Three independent places in the document each state numbers for "how many
+gems/upgrades, and how far apart", and they do not all agree once you
+actually compute them:
+
+1. **`MG-21`**: `count = round(base x densityFactor x (N/16)**2)`,
+   rounded to a multiple of 4 (gems) or capped at 8 (upgrades), with
+   `base` read as the GDD's own "10 gems, 8 upgrades" (also stated
+   directly in `MG-21`'s own text as the medium-density anchor).
+2. **`MG-23`**: same-type min distance `max(2, N/8)` for gems,
+   `max(4, N/3)` for upgrades.
+3. **Section 3.5's own per-size table**: a directly-authored
+   `(gems, upgrades, gem-min-dist, upg-min-dist)` quadruple per preset
+   size, stated as "starting values to tune from playtest, not
+   measurements to preserve".
+4. **Section 10.4 (`DS-4`)**: a *third*, differently-shaped formula
+   (`ceil(cells/K)` for density-dependent `K`) for the same "count"
+   quantity `MG-21` already defines -- not yet in scope (`DS-*` is a much
+   later increment, section 10, Developer Settings), noted here only so
+   whoever implements it is not surprised to find a second formula.
+
+Computing (1) and (2) at every preset size and comparing against (3):
+gems match (3) closely (exactly at `N=16`, the formula's own anchor
+point, where `(16/16)**2 == 1`); upgrades diverge more as `N` moves away
+from 16 (e.g. `MG-21`'s formula gives upgrades=4 at `N=12`, the table
+says 8); and `MG-23`'s min-distance formula disagrees with the table's
+own `upg-min-dist` column specifically at `N=8` (formula: `max(4, round(
+8/3)) = 4`; table: `2`) while matching exactly at every other preset size
+(`12, 16, 20, 24`).
+
+**Reading taken:** these are two different *authorities* for two
+different *modes*, not one formula with arithmetic errors in it --
+`MG-21` itself resolves an almost identical tension for the raw GDD
+numbers ("density is a preset that *drives* the numbers; `custom` makes
+the numbers authoritative") and `DS-4`'s own text hedges with "close to
+the same configuration", not "exactly" -- an acknowledgement, not an
+oversight. Section 3.5's table is read as the literal, directly-authored
+numbers for the shipped `custom` density (what section 10.2's schema
+default, `scatterDensity: "custom"`, actually ships with); `MG-21`'s
+formula (and, when it lands, `MG-23`'s own same-type spacing formula) is
+read as governing only the `low`/`medium`/`high` *preset* path, where no
+other authoritative number exists. The two are allowed to diverge away
+from the `N=16` anchor, and that is not a bug to reconcile here.
+
+**Consequence for this increment** (`collectibles.py`): `gem_count_for_
+density`/`upgrade_count_for_density` implement `MG-21`'s formula
+literally, for the preset-density path only. `COLLECTIBLE_MIN_DISTANCE_
+DEFAULTS` uses section 3.5's own table directly (the same pattern
+`generator.ACCRETION_DEFAULTS` already established for `C_target`/rock
+ceiling) as a stand-in for `MG-23`'s same-type spacing in **both** modes,
+for now -- `MG-23` itself (not yet implemented) is the increment that
+should decide whether its own formula ever applies instead of the table,
+and inherits the `N=8` upgrade-distance disagreement above as a known
+finding to resolve, not rediscover.
+
+**What would falsify this reading:** a later section of the spec stating
+explicitly that `MG-21`/`MG-23`'s formulas and section 3.5's table are
+meant to be identical (in which case one of the two sides has a plain
+arithmetic slip that should be corrected, not preserved), or developer
+guidance to that effect. Nothing found elsewhere in the document says
+this; `DS-4`'s own "close to" phrasing is the strongest signal available
+and points the other way.
+
+**Rounding tie-break**, a smaller sub-decision bundled into the same
+place: `MG-21` says "round" without specifying a tie-break, for either
+the count formula's own `round()` or the separate "round to nearest
+multiple of 4" step. Both are read as "round half away from zero" in
+`collectibles._round_half_up`/`round_to_multiple_of_4`, the ordinary
+everyday meaning of "round" -- not Python's own `round()`, which is
+banker's rounding, and not used here at all so that every step stays
+exact `Fraction` arithmetic (`MG-24`: "no float accumulation anywhere").
+This choice is not forced by anything else in the document; it was
+checked against section 3.5's table at the `N=16` anchor (where it
+reproduces 12 gems / 8 upgrades exactly) as the only available
+cross-check, and recorded here since a different tie-break convention
+would only show up as a difference at an exact half-integer boundary,
+easy to miss without this note.
+
+## OQ-16 — `MG-22`'s "one deliberately contested orbit placed on the
+## diagonals, equidistant between each adjacent pair of spawns" has no
+## defensible precise geometric reading, and is deferred rather than
+## guessed
+
+`MG-22`'s gem placement adds, beyond the ordinary C4 quadruples: "plus
+one deliberately contested orbit placed on the diagonals, equidistant
+between each adjacent pair of spawns". Working this out literally --
+solve for a cell equidistant (Manhattan) from two adjacent spawns (e.g.
+`S0` and `S1`) that also lies on one of the board's two main diagonals --
+runs into a real obstruction, not merely an aesthetic ambiguity: for
+every even preset `N`, the exact equidistant point along the relevant
+diagonal is at a non-integer coordinate (`t = (N-1)/2`), and the two
+nearest integer cells it rounds to **are Hub cells** (e.g. at `N=16` the
+two nearest candidates are `(7,8)` and `(8,7)`, both inside `HUB`).
+`FINISH_LOCKED` Hub cells cannot carry a gem, so the literal
+"equidistant, on the diagonal" reading degenerates to exactly the cells
+this rule cannot use, for every preset size -- which strongly suggests
+"equidistant" here is not meant in the strict full-board-diagonal sense,
+but the spec gives no alternative, more local, definition (e.g. "at the
+same radial distance from the Hub as the spawns, but along the diagonal
+direction" is a plausible intent, but is itself an inference, not a
+reading of stated text, in the same way `OQ-5`'s wedge radius was).
+
+**Decision taken:** rather than ship a formula this low-confidence (a
+guess dressed up as a derivation), this one sub-clause of `MG-22` is
+**deferred**, alongside all of `MG-23` (which this increment also defers
+in full -- see `reference/PROGRESS.md`). The ordinary C4-quadruple
+placement for both gems and upgrades, which has a clear, defensible
+reading and is the overwhelming majority of `MG-22`'s actual content, is
+implemented and tested this increment (`collectibles.place_collectible_
+orbits`). This is a narrower deferral than it might first look: of
+`MG-22`'s two sentences, only the second (one single orbit, described in
+one clause, with no load-bearing test anywhere in section 12.1's own
+invariant table) is deferred; the first (ordinary orbits, `MG-15`
+holding by construction) is not.
+
+**What the next increment needs to resolve this:** either a precise
+restatement of "equidistant... on the diagonals" that does not collapse
+onto the Hub (most likely: equidistant in a *local* sense, parameterised
+by each spawn's own radial distance from the Hub, swept along the
+diagonal direction instead of the axis-aligned direction `GE-5`'s spawns
+already use), or developer confirmation that the four cells nearest the
+Hub along each diagonal (the ones this derivation finds) are intended
+and that "equidistant between spawns" was never meant literally in
+Manhattan distance at all.
